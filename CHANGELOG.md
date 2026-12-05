@@ -48,6 +48,10 @@ All notable changes to this project will be documented in this file.
 - The `model` label preferred `modelKey` over `identifier` at random, so a
   second instance of a model (`x:2`) merged with the first.
 - Flag validation errors are printed instead of exiting silently.
+- `rate()` and `increase()` no longer miss a model's first request: a
+  loaded local LLM's inference series appear at 0 (requests for the known
+  stop reasons included), and histograms are exported before their first
+  observation.
 
 ## [0.1.1] - 2026-08-17
 

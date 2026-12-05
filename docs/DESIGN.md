@@ -53,6 +53,13 @@ which keeps scrape latency independent of LM Studio CLI latency.
   after an earlier outage is picked up within a second.
 - Counters live in the exporter's store, not in the stream reader, so a
   reconnect neither resets nor double-counts them.
+- A local LLM's inference series are created at 0 when `lms ps` first
+  lists the model, with `lmstudio_requests_total` at 0 for the known stop
+  reasons, and histograms are exported before their first observation.
+  Prometheus counts an increase only between two samples, so a series first
+  scraped at 1 loses that request from `rate()`. Live, on a lightly used
+  model, that hid 5 of 7 requests. Embedding and LM Link models are left
+  out because the log stream never reports their predictions.
 - A log line over 32 MiB is drained and counted as
   `lmstudio_exporter_log_parse_errors_total{reason="too_long"}`; the stream
   keeps running.

@@ -71,15 +71,26 @@ type InferenceState struct {
 	ContextUtilization *histogram
 }
 
+// knownStopReasons are exported at 0 for every model with inference series.
+// Prometheus only sees an increase between two samples, so a series that is
+// created already at 1 loses its first count from rate() and increase(): on
+// a low-traffic local LLM that hid 5 of 7 requests. A stop reason missing
+// from this list still works; only its first occurrence goes uncounted.
+var knownStopReasons = []string{"eosFound", "maxPredictedTokensReached", "toolCalls", "userStopped"}
+
 func newInferenceState() *InferenceState {
-	return &InferenceState{
-		RequestsByStopReason: make(map[string]uint64),
+	state := &InferenceState{
+		RequestsByStopReason: make(map[string]uint64, len(knownStopReasons)),
 		TPS:                  newHistogram(tpsBuckets),
 		TTFT:                 newHistogram(ttftBuckets),
 		Generation:           newHistogram(generationBuckets),
 		PromptTokens:         newHistogram(promptTokenBuckets),
 		ContextUtilization:   newHistogram(contextRatioBuckets),
 	}
+	for _, reason := range knownStopReasons {
+		state.RequestsByStopReason[reason] = 0
+	}
+	return state
 }
 
 type Store struct {
@@ -127,6 +138,14 @@ func (s *Store) SetPoll(status lms.DaemonStatus, models []lms.Model, success boo
 	}
 	newModels := make(map[ModelKey]ModelState, len(models))
 	for _, m := range models {
+		// Create the inference series at 0 as soon as a local LLM loads, so
+		// Prometheus scrapes them at 0 before its first prediction (see
+		// knownStopReasons). Only local LLMs: the log stream reports this
+		// machine's predictions, so an embedding or LM Link model would get
+		// series that never move.
+		if m.Type == "llm" && !m.Remote {
+			s.inferenceFor(m.Identifier)
+		}
 		newModels[ModelKey{Identifier: m.Identifier, Remote: m.Remote}] = ModelState{
 			Identifier:    m.Identifier,
 			Type:          m.Type,
@@ -183,11 +202,7 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	state := s.Inference[stats.Model]
-	if state == nil {
-		state = newInferenceState()
-		s.Inference[stats.Model] = state
-	}
+	state := s.inferenceFor(stats.Model)
 	state.RequestsByStopReason[stats.StopReason]++
 	if stats.HasInputTokens {
 		state.InputTokensTotal += stats.InputTokens
@@ -218,6 +233,18 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	if stats.HasGenerationTime {
 		state.Generation.Observe(stats.GenerationTime)
 	}
+}
+
+// inferenceFor returns the model's inference state, creating it if needed.
+// It never replaces existing state: counters must survive unload and reload.
+// The caller holds s.mu.
+func (s *Store) inferenceFor(model string) *InferenceState {
+	state := s.Inference[model]
+	if state == nil {
+		state = newInferenceState()
+		s.Inference[model] = state
+	}
+	return state
 }
 
 // localContextLength prefers the local model: the log stream reports

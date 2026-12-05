@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -89,6 +90,74 @@ func TestDraftTokensAbsentUntilReported(t *testing.T) {
 	withDraft.AcceptedDraftTokens, withDraft.HasDraftTokens = 40, true
 	store.ObservePrediction(withDraft)
 	mustContain(t, render(store), `lmstudio_accepted_draft_tokens_total{model="qwen/test"} 40`)
+}
+
+// A loaded local LLM's inference series start at 0, before its first
+// prediction. Prometheus sees an increase only between two samples, so a
+// series first scraped at 1 loses that request from rate() and increase();
+// live, that hid 5 of 7 requests.
+func TestLoadedLLMExportsInferenceSeriesAtZero(t *testing.T) {
+	store := NewStore("", "", "")
+	store.SetPoll(lms.DaemonStatus{Running: true}, []lms.Model{{Identifier: "qwen/test", Type: "llm", ContextLength: 40960}}, true)
+	out := render(store)
+	for _, reason := range knownStopReasons {
+		mustContain(t, out, fmt.Sprintf(`lmstudio_requests_total{model="qwen/test",stop_reason=%q} 0`, reason))
+	}
+	mustContain(t, out,
+		`lmstudio_input_tokens_total{model="qwen/test"} 0`,
+		`lmstudio_output_tokens_total{model="qwen/test"} 0`,
+		`lmstudio_tokens_per_second_bucket{model="qwen/test",le="+Inf"} 0`,
+		`lmstudio_tokens_per_second_count{model="qwen/test"} 0`,
+		`lmstudio_time_to_first_token_seconds_count{model="qwen/test"} 0`,
+		`lmstudio_generation_seconds_count{model="qwen/test"} 0`,
+		`lmstudio_prompt_tokens_count{model="qwen/test"} 0`,
+		`lmstudio_context_utilization_ratio_count{model="qwen/test"} 0`,
+	)
+	// Draft tokens stay absent: a constant 0 would read as "all rejected".
+	mustNotContain(t, out, "lmstudio_accepted_draft_tokens_total{")
+	assertValidExposition(t, out)
+
+	// The first prediction moves the series that were already scraped at 0.
+	store.ObservePrediction(realStats)
+	mustContain(t, render(store),
+		`lmstudio_requests_total{model="qwen/test",stop_reason="toolCalls"} 1`,
+		`lmstudio_requests_total{model="qwen/test",stop_reason="eosFound"} 0`,
+		`lmstudio_tokens_per_second_count{model="qwen/test"} 1`,
+	)
+}
+
+// Only a local LLM gets inference series from lms ps. The log stream
+// reports this machine's predictions, so an embedding or LM Link model's
+// series would never move; a model lms ps gives no type, or a failed poll,
+// keeps the old behavior of series created by the first prediction.
+func TestOnlyLocalLLMsGetInferenceSeriesOnLoad(t *testing.T) {
+	store := NewStore("", "", "")
+	status := lms.DaemonStatus{Running: true}
+	store.SetPoll(status, []lms.Model{{Identifier: "failed/poll", Type: "llm"}}, false)
+	store.SetPoll(status, []lms.Model{
+		{Identifier: "text-embedding", Type: "embedding"},
+		{Identifier: "remote/llm", Type: "llm", Remote: true},
+		{Identifier: "untyped/model", Type: "unknown"},
+	}, true)
+	out := render(store)
+	mustContain(t, out, "lmstudio_loaded_models 3")
+	mustNotContain(t, out, "lmstudio_requests_total{", "lmstudio_input_tokens_total{", "lmstudio_tokens_per_second_bucket{")
+}
+
+// Reloading a model must not recreate its inference state: a drop back to 0
+// reads as a counter reset, and increase() would count the history again.
+func TestReloadKeepsInferenceCounters(t *testing.T) {
+	store := NewStore("", "", "")
+	status := lms.DaemonStatus{Running: true}
+	llm := []lms.Model{{Identifier: "qwen/test", Type: "llm"}}
+	store.SetPoll(status, llm, true)
+	store.ObservePrediction(realStats)
+	store.SetPoll(status, nil, true)
+	store.SetPoll(status, llm, true)
+	mustContain(t, render(store),
+		`lmstudio_requests_total{model="qwen/test",stop_reason="toolCalls"} 1`,
+		`lmstudio_input_tokens_total{model="qwen/test"} 24243`,
+	)
 }
 
 // An unloaded model's state series disappear; its counters stay.

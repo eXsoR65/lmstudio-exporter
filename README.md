@@ -160,12 +160,27 @@ Inference series keep their values after a model unloads, so counters
 stay monotonic. They start from zero when the exporter restarts, which
 `rate()` and `increase()` handle as a counter reset.
 
+When `lms ps` first reports a local model of type `llm`, its inference
+counters and histograms appear at 0, with `lmstudio_requests_total` at 0
+for `eosFound`, `maxPredictedTokensReached`, `toolCalls` and
+`userStopped`. This matters because Prometheus counts an increase only
+between two samples: a series first scraped at 1 would lose that request
+from `rate()` and `increase()`, which is a large error on a lightly used
+local model. Some first requests still go uncounted:
+
+- a request that completes before the first scrape after the model loads,
+  for example one that triggered a just-in-time load;
+- the first occurrence of any other stop reason;
+- the first request of an embedding or LM Link model, or of a model whose
+  type `lms ps` does not report. These get no series at load, because the
+  log stream reports only this machine's LLM predictions.
+
 `lmstudio_context_utilization_ratio` observes, per request,
 `(promptTokensCount + predictedTokensCount) / contextLength` of the local
 loaded model. It only approximates KV-cache pressure. It is not a
 measurement of KV-cache memory. It sees one request at a time, while up to
 `parallel` concurrent requests share the window. It is not observed when
-the model's context length is unknown.
+the model's context length is unknown, so its count stays at 0.
 
 ### Exporter health
 
@@ -190,9 +205,8 @@ running.
 | Metric | Absent when | Why |
 | --- | --- | --- |
 | `lmstudio_accepted_draft_tokens_total` | No draft model is loaded | LM Studio reports `acceptedDraftTokensCount` only during speculative decoding. A constant 0 would read as "drafts are all rejected". |
-| Inference histograms and counters for a model | The model has completed no request since the exporter started | Series are created by the first event. |
+| Inference histograms and counters for a model | The model is not a local `llm` in `lms ps` and has completed no request since the exporter started | Local LLMs get series at 0 on load (see above); other models' series are created by their first event. |
 | `lmstudio_model_context_length_tokens`, `_parallelism`, `_size_bytes` | `lms ps` omits the field or reports 0 | |
-| `lmstudio_context_utilization_ratio` | The model's context length is unknown | |
 
 Not exported at all: reasoning-token counts and per-request model-load
 time. LM Studio 0.4.x does not include them in log-stream `stats`. Even for

@@ -121,8 +121,11 @@ func metricHeader(w io.Writer, name, help, typ string) {
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, typ)
 }
 
+// writeHistogram writes a histogram even with no observations: an empty one
+// is how its series reach Prometheus at 0, so the first observation shows up
+// in rate() (see knownStopReasons).
 func writeHistogram(w io.Writer, name, baseLabels string, h HistogramSnapshot) {
-	if h.Count == 0 {
+	if len(h.Buckets) == 0 {
 		return
 	}
 	for i, upper := range h.Buckets {

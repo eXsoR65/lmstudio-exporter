@@ -16,7 +16,13 @@ type Handler struct {
 	Store *Store
 }
 
-func (h Handler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Read-only endpoint: refuse anything that could be mistaken for a write.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	writeMetrics(w, h.Store.Snapshot())

@@ -67,35 +67,9 @@ func main() {
 		}()
 	}
 
-	mux := http.NewServeMux()
-	mux.Handle(cfg.TelemetryPath, metrics.Handler{Store: store})
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		if !store.Ready() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("lmstudio unavailable\n"))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ready\n"))
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "<html><body><h1>LM Studio Exporter</h1><p><a href=%q>Metrics</a></p></body></html>\n", cfg.TelemetryPath)
-	})
-
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           mux,
+		Handler:           newMux(cfg.TelemetryPath, store),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -140,6 +114,30 @@ func main() {
 	case <-time.After(5 * time.Second):
 		logger.Warn("background workers did not stop in time")
 	}
+}
+
+// newMux serves exactly the telemetry path, /healthz and /readyz. There is
+// no "/" landing page or any other route: the listener may face the LAN, so
+// everything else is the mux's 404.
+func newMux(telemetryPath string, store *metrics.Store) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle(telemetryPath, metrics.Handler{Store: store})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if !store.Ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("lmstudio unavailable\n"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ready\n"))
+	})
+	return mux
 }
 
 func pollLoop(ctx context.Context, logger *slog.Logger, runner lms.Runner, store *metrics.Store, interval time.Duration) {

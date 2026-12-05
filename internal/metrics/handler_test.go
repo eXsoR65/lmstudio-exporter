@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -140,6 +142,22 @@ func TestParseErrorReasonsExportedAtZero(t *testing.T) {
 	)
 	store.IncLogParseError(lms.ParseErrorTooLong)
 	mustContain(t, render(store), `lmstudio_exporter_log_parse_errors_total{reason="too_long"} 1`)
+}
+
+func TestHandlerRejectsWrites(t *testing.T) {
+	h := Handler{Store: NewStore("", "", "")}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, "/metrics", nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: status %d, want 405", method, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "lmstudio_up") {
+		t.Fatalf("GET: status %d", rec.Code)
+	}
 }
 
 // assertValidExposition checks the two text-format mistakes that make

@@ -25,6 +25,7 @@ import (
 )
 
 const (
+	canary  = "CANARY-7f3e-do-not-leak"
 	eosLine = `{"timestamp":1796483212458,"data":{"type":"llm.prediction.output","output":"<reply text>","stats":{"stopReason":"eosFound","tokensPerSecond":51.85,"timeToFirstTokenSec":0.5845,"totalTimeSec":1.0281,"promptTokensCount":26,"predictedTokensCount":24,"totalTokensCount":50},"modelIdentifier":"qwen/qwen4-35b-a3b"}}`
 )
 
@@ -259,6 +260,76 @@ func TestLogStreamSurvivesLongLines(t *testing.T) {
 		return strings.Contains(scrape(t, store), series+" 2")
 	})
 	stop()
+}
+
+// Privacy guard: malformed lines carrying text, and lms writing text to
+// stderr and failing, must leave no trace in exporter logs (at debug level)
+// or in /metrics.
+func TestCanaryNeverReachesLogsOrMetrics(t *testing.T) {
+	lines := []string{
+		canary,
+		`{"data":{"type":"llm.prediction.output","output":"` + canary,
+		`{"data":{"type":"llm.prediction.output","output":"` + canary + `"}}`,
+		`{"data":{"type":"llm.prediction.output","output":"` + canary + `","stats":{"promptTokensCount":"` + canary + `"}}}`,
+		`{"data":{"type":"llm.prediction.output","output":"` + canary + `","modelIdentifier":"m","stats":{"stopReason":"` + canary + ` x"}}}`,
+		`{"data":{"type":"llm.prediction.input","input":"` + canary + `","modelIdentifier":"m"}}`,
+		strings.Repeat(canary, 2_000_000), // ~46 MiB: over the line limit
+	}
+	// The first log-stream run emits the lines, writes to stderr and fails
+	// (exercising the restart log line); later runs idle so counts are exact.
+	path, dir := fakeLMS(t, `case "$1" in
+log) [ -f "$D/ran" ] && exec sleep 300; touch "$D/ran"
+     cat "$D/stream.jsonl"; echo "`+canary+` on stderr" >&2; exit 3;;
+*) echo "`+canary+` on stderr" >&2; echo "`+canary+` on stdout"; exit 1;;
+esac`)
+	if err := os.WriteFile(filepath.Join(dir, "stream.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	var logMu sync.Mutex
+	logger := slog.New(slog.NewTextHandler(lockedWriter{&logMu, &logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	store := metrics.NewStore("test", "", "")
+	stop := run(t, newStreamer(path, store, nil, logger))
+	waitFor(t, 20*time.Second, "all lines processed and the failed run logged", func() bool {
+		logMu.Lock()
+		restarted := strings.Contains(logs.String(), "restarting")
+		logMu.Unlock()
+		return restarted && strings.Contains(scrape(t, store), `lmstudio_exporter_log_parse_errors_total{reason="too_long"} 1`)
+	})
+	stop()
+
+	// The poll path: lms ps / daemon status failing with text on stderr
+	// and stdout. Their errors are what main logs.
+	runner := lms.Runner{Path: path, Timeout: 5 * time.Second}
+	_, psErr := runner.Models(context.Background())
+	_, dsErr := runner.DaemonStatus(context.Background())
+	for _, err := range []error{psErr, dsErr} {
+		if err == nil {
+			t.Fatal("expected the fake lms to fail")
+		}
+		logger.Debug("poll failed", "error", err)
+	}
+
+	body := scrape(t, store)
+	logMu.Lock()
+	logged := logs.String()
+	logMu.Unlock()
+	for name, text := range map[string]string{"logs": logged, "metrics": body} {
+		if strings.Contains(text, "CANARY") {
+			t.Fatalf("canary leaked into %s:\n%.2000s", name, text)
+		}
+	}
+	// And the lines really were seen, so the absence above means something.
+	if v := metricValue(t, body, `lmstudio_exporter_log_parse_errors_total{reason="malformed"}`); v != 3 {
+		t.Fatalf("malformed = %v, want 3", v)
+	}
+	if v := metricValue(t, body, `lmstudio_exporter_log_parse_errors_total{reason="missing_stats"}`); v != 1 {
+		t.Fatalf("missing_stats = %v, want 1", v)
+	}
+	if !strings.Contains(body, `stop_reason="other"`) {
+		t.Fatalf("free-text stopReason should be reported as other:\n%s", body)
+	}
 }
 
 type lockedWriter struct {

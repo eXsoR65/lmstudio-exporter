@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent for lmstudio-exporter. launchd does not expand "~" or $HOME,
+  so every path must be absolute: render __HOME__ with
+    sed "s|__HOME__|$HOME|g" this-file > ~/Library/LaunchAgents/io.github.exsor65.lmstudio-exporter.plist
+  See the README section "macOS launchd" for install and uninstall steps.
+-->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -7,15 +13,30 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>__EXPORTER_PATH__</string>
-    <string>--lms.path=__LMS_PATH__</string>
+    <string>__HOME__/bin/lmstudio-exporter</string>
+    <string>--lms.path=__HOME__/.lmstudio/bin/lms</string>
+    <!-- Bind to one interface (e.g. the LAN address Prometheus scrapes)
+         instead of all of them where possible: 192.168.1.20:9103 -->
     <string>--web.listen-address=:9103</string>
   </array>
+
+  <!-- The exporter logs errors only, never prompt or reply text. -->
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/lmstudio-exporter.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/lmstudio-exporter.log</string>
 
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <!-- A config error exits at once; don't respawn faster than this. -->
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <!-- SIGTERM to SIGKILL grace. Shutdown takes at most ~10s: HTTP drain
+       (5s) plus reaping the lms log-stream child (5s cap). -->
+  <key>ExitTimeOut</key>
+  <integer>20</integer>
   <key>ProcessType</key>
   <string>Background</string>
 </dict>

@@ -8,9 +8,19 @@ import (
 	"github.com/eXsoR65/lmstudio-exporter/internal/lms"
 )
 
+// ModelKey identifies a loaded model. Remote is part of the key because LM
+// Link can list a remote model with the same identifier as a local one;
+// keying by identifier alone would merge them, and two series with the same
+// labels would make Prometheus reject the whole scrape.
+type ModelKey struct {
+	Identifier string
+	Remote     bool
+}
+
 type ModelState struct {
 	Identifier    string
 	Type          string
+	Remote        bool
 	Generating    bool
 	QueueDepth    float64
 	ContextLength float64
@@ -59,7 +69,7 @@ type Store struct {
 	LogStreamUp      bool
 	LogEventsTotal   uint64
 	LogParseErrors   uint64
-	Models           map[string]ModelState
+	Models           map[ModelKey]ModelState
 	Inference        map[string]*InferenceState
 }
 
@@ -68,7 +78,7 @@ func NewStore(version, commit, buildDate string) *Store {
 		Version:   version,
 		Commit:    commit,
 		BuildDate: buildDate,
-		Models:    make(map[string]ModelState),
+		Models:    make(map[ModelKey]ModelState),
 		Inference: make(map[string]*InferenceState),
 	}
 }
@@ -84,11 +94,12 @@ func (s *Store) SetPoll(status lms.DaemonStatus, models []lms.Model, success boo
 	if !success {
 		return
 	}
-	newModels := make(map[string]ModelState, len(models))
+	newModels := make(map[ModelKey]ModelState, len(models))
 	for _, m := range models {
-		newModels[m.Identifier] = ModelState{
+		newModels[ModelKey{Identifier: m.Identifier, Remote: m.Remote}] = ModelState{
 			Identifier:    m.Identifier,
 			Type:          m.Type,
+			Remote:        m.Remote,
 			Generating:    m.Generating,
 			QueueDepth:    m.QueueDepth,
 			ContextLength: m.ContextLength,
@@ -107,7 +118,7 @@ func (s *Store) SetDaemonOnly(status lms.DaemonStatus, success bool) {
 	s.PollSuccess = success
 	s.LastPollUnix = float64(time.Now().Unix())
 	if success && !status.Running {
-		s.Models = make(map[string]ModelState)
+		s.Models = make(map[ModelKey]ModelState)
 	}
 }
 
@@ -159,10 +170,10 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 		if stats.HasOutputTokens {
 			contextTokens += stats.OutputTokens
 		}
-		if model, ok := s.Models[stats.Model]; ok && model.ContextLength > 0 {
+		if ctxLen := s.localContextLength(stats.Model); ctxLen > 0 {
 			state.LastContextTokens = contextTokens
 			state.HasLastContextTokens = true
-			state.LastContextUtilizationRatio = contextTokens / model.ContextLength
+			state.LastContextUtilizationRatio = contextTokens / ctxLen
 			state.HasLastContextUtilization = true
 		}
 	}
@@ -186,6 +197,15 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	if stats.HasGenerationTime {
 		state.Generation.Observe(stats.GenerationTime)
 	}
+}
+
+// localContextLength prefers the local model: the log stream reports
+// predictions run by this machine's LM Studio.
+func (s *Store) localContextLength(identifier string) float64 {
+	if m, ok := s.Models[ModelKey{Identifier: identifier}]; ok {
+		return m.ContextLength
+	}
+	return s.Models[ModelKey{Identifier: identifier, Remote: true}].ContextLength
 }
 
 func (s *Store) Ready() bool {
@@ -255,7 +275,13 @@ func (s *Store) Snapshot() Snapshot {
 	for _, model := range s.Models {
 		snap.Models = append(snap.Models, model)
 	}
-	sort.Slice(snap.Models, func(i, j int) bool { return snap.Models[i].Identifier < snap.Models[j].Identifier })
+	sort.Slice(snap.Models, func(i, j int) bool {
+		a, b := snap.Models[i], snap.Models[j]
+		if a.Identifier != b.Identifier {
+			return a.Identifier < b.Identifier
+		}
+		return !a.Remote && b.Remote
+	})
 	for model, inf := range s.Inference {
 		snap.Inference[model] = InferenceSnapshot{
 			RequestsByStopReason:        copyCounts(inf.RequestsByStopReason),

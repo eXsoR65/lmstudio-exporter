@@ -41,12 +41,12 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Number of LM Studio log stream events that could not be parsed.", "counter")
 	fmt.Fprintf(w, "lmstudio_exporter_log_parse_errors_total %d\n", s.LogParseErrors)
 
-	metricHeader(w, "lmstudio_loaded_models", "Number of models currently reported as loaded by lms ps.", "gauge")
+	metricHeader(w, "lmstudio_loaded_models", "Number of models currently reported as loaded by lms ps, including LM Link remote models.", "gauge")
 	fmt.Fprintf(w, "lmstudio_loaded_models %d\n", len(s.Models))
 
 	modelMetricHeaders(w)
 	for _, model := range s.Models {
-		labels := fmt.Sprintf("model=%s,type=%s", label(model.Identifier), label(model.Type))
+		labels := fmt.Sprintf("model=%s,type=%s,remote=%s", label(model.Identifier), label(model.Type), label(strconv.FormatBool(model.Remote)))
 		fmt.Fprintf(w, "lmstudio_model_loaded{%s} 1\n", labels)
 		fmt.Fprintf(w, "lmstudio_model_generating{%s} %d\n", labels, boolFloat(model.Generating))
 		fmt.Fprintf(w, "lmstudio_model_queue_depth{%s} %s\n", labels, float(model.QueueDepth))

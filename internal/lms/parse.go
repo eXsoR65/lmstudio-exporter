@@ -65,6 +65,13 @@ func ParseModels(data []byte) ([]Model, error) {
 		if model.Type == "" {
 			model.Type = "unknown"
 		}
+		// LM Link models carry the serving device's hex id; local models
+		// carry null.
+		if dev, ok := lookup(m, "deviceIdentifier", "device_identifier"); ok {
+			if s, ok := dev.(string); ok && s != "" {
+				model.Remote = true
+			}
+		}
 		if v, ok := lookupRecursive(m, "isGenerating", "is_generating", "generating", "generationStatus", "generation_status", "status"); ok {
 			model.Generating, _ = asBool(v)
 		}

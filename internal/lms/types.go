@@ -14,6 +14,10 @@ type Model struct {
 	Parallel      float64
 	SizeBytes     float64
 	Architecture  string
+	// Remote is true for models served by another machine through LM Link.
+	// lms ps lists them alongside local models; they carry a non-null
+	// deviceIdentifier.
+	Remote bool
 }
 
 // PredictionStats holds the numeric fields of one completed prediction. It

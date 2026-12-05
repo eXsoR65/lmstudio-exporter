@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -18,18 +19,19 @@ func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, r.Path, args...)
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Stderr is discarded (nil means /dev/null), never captured: errors from
+	// this function are logged, and the exporter must not copy anything lms
+	// prints into its logs. The exit status is enough to alert on; run the
+	// same lms command by hand to see its message.
+	cmd.Stderr = nil
+	name := "lms " + strings.Join(args, " ")
 	if err := cmd.Run(); err != nil {
 		if cmdCtx.Err() != nil {
-			return nil, fmt.Errorf("lms %v: %w", args, cmdCtx.Err())
+			return nil, fmt.Errorf("%s: %w", name, cmdCtx.Err())
 		}
-		msg := stderr.String()
-		if len(msg) > 512 {
-			msg = msg[:512]
-		}
-		return nil, fmt.Errorf("lms %v failed: %w: %s", args, err, msg)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return stdout.Bytes(), nil
 }

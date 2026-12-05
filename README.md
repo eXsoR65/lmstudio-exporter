@@ -63,131 +63,258 @@ The binary is written to `bin/lmstudio-exporter`.
 Start LM Studio/llmster first, then run:
 
 ```sh
-./bin/lmstudio-exporter
-```
-
-By default the exporter listens on `:9103` and exposes metrics at `/metrics`.
-
-If `lms` is not available in the service's `PATH`, specify its absolute path:
-
-```sh
 ./bin/lmstudio-exporter --lms.path="$HOME/.lmstudio/bin/lms"
 ```
 
-Useful endpoints:
+By default the exporter listens on `:9103` (all interfaces). To expose it
+only on the interface Prometheus scrapes, bind to that address:
 
-- `/metrics` — Prometheus metrics.
-- `/healthz` — exporter process health.
-- `/readyz` — returns HTTP 200 only after a successful poll reports llmster as
-  running.
+```sh
+./bin/lmstudio-exporter \
+  --lms.path="$HOME/.lmstudio/bin/lms" \
+  --web.listen-address=192.168.1.20:9103
+```
+
+The exporter never talks to LM Studio's HTTP API (127.0.0.1:1234 by
+default) and does not change where it listens. It serves exactly three
+read-only endpoints; every other path returns 404 and `/metrics` answers
+only `GET` and `HEAD`:
+
+| Path | Purpose |
+| --- | --- |
+| `/metrics` | Prometheus metrics (path set by `--web.telemetry-path`). |
+| `/healthz` | 200 while the exporter process is serving. |
+| `/readyz` | 200 only after a successful poll reports llmster running, else 503. |
+
+There is no authentication or TLS: allow TCP/9103 only from the
+Prometheus host. On macOS the Application Firewall may ask whether
+`lmstudio-exporter` may accept incoming connections the first time it
+binds to a LAN address.
+
+## Command-line options
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--web.listen-address` | `:9103` | Address to listen on. Use `IP:port` to bind one interface. |
+| `--web.telemetry-path` | `/metrics` | Path for the metrics endpoint. Must start with `/`. |
+| `--lms.path` | `lms` | Path to the `lms` CLI. Use an absolute path under launchd, which has no shell `PATH`. |
+| `--lms.poll-interval` | `5s` | How often `lms daemon status` and `lms ps` run. Minimum `1s`. |
+| `--lms.command-timeout` | `4s` | Kill a polling `lms` call after this long. |
+| `--lms.disable-log-stream` | `false` | Skip `lms log stream`: state metrics only, no inference metrics. |
+| `--log.level` | `info` | `debug`, `info`, `warn` or `error`. |
+| `--log.format` | `text` | `text` or `json`. Logs go to stderr. |
+| `--version` | | Print version and exit. |
+
+## Metrics
+
+Labels:
+
+- `model`: the LM Studio model identifier (`qwen/qwen4-35b-a3b`, or
+  `qwen/qwen4-35b-a3b:2` for a second loaded instance).
+- `type`: model type from `lms ps` (`llm`, `embedding`).
+- `remote`: `"true"` for a model served by another machine through LM Link
+  (non-null `deviceIdentifier` in `lms ps`), else `"false"`.
+- `stop_reason`: LM Studio's `stopReason` (`eosFound`, `toolCalls`,
+  `maxPredictedTokensReached`, `userStopped`, ...). New values pass through
+  as LM Studio adds them; a missing value is `unknown`, and one that is not
+  a short identifier (letters, digits, `_`, `-`, `.`; at most 48 characters)
+  is `other`.
+- `reason`: parse-error class, one of `malformed`, `missing_stats`,
+  `too_long`.
+
+No label ever holds request IDs, prompt text or reply text.
+
+### Daemon and model state (from `lms ps` / `lms daemon status`)
+
+| Metric | Type | Labels | Notes |
+| --- | --- | --- | --- |
+| `lmstudio_up` | gauge | | 1 when llmster reports `running`. |
+| `lmstudio_daemon_pid` | gauge | | 0 when unavailable. |
+| `lmstudio_loaded_models` | gauge | | Includes LM Link remote models. |
+| `lmstudio_model_loaded` | gauge | `model`, `type`, `remote` | Always 1; the series exists while the model is loaded. |
+| `lmstudio_model_generating` | gauge | `model`, `type`, `remote` | 1 while `status` is `generating`. |
+| `lmstudio_model_queue_depth` | gauge | `model`, `type`, `remote` | `queued` requests. |
+| `lmstudio_model_context_length_tokens` | gauge | `model`, `type`, `remote` | Loaded context length (`contextLength`, not `maxContextLength`). |
+| `lmstudio_model_parallelism` | gauge | `model`, `type`, `remote` | `parallel` slots. |
+| `lmstudio_model_size_bytes` | gauge | `model`, `type`, `remote` | |
+
+When a poll shows a model is gone, its state series disappear rather
+than keep their last values. If `lms ps` fails while llmster is running,
+the previous model set is kept and `lmstudio_exporter_poll_success` drops to 0.
+
+### Inference (from `lms log stream`)
+
+| Metric | Type | Labels | Notes |
+| --- | --- | --- | --- |
+| `lmstudio_requests_total` | counter | `model`, `stop_reason` | One per completed prediction. |
+| `lmstudio_input_tokens_total` | counter | `model` | Sum of `promptTokensCount`. |
+| `lmstudio_output_tokens_total` | counter | `model` | Sum of `predictedTokensCount`. |
+| `lmstudio_accepted_draft_tokens_total` | counter | `model` | Can be absent (see below). |
+| `lmstudio_tokens_per_second` | histogram | `model` | Buckets 2.5 to 200 tok/s. |
+| `lmstudio_time_to_first_token_seconds` | histogram | `model` | Includes prompt processing. Buckets 0.05 to 120 s. |
+| `lmstudio_generation_seconds` | histogram | `model` | `totalTimeSec`. Buckets 0.5 to 600 s. |
+| `lmstudio_prompt_tokens` | histogram | `model` | Prompt size per request. Buckets 128 to 256Ki, powers of 2. |
+| `lmstudio_context_utilization_ratio` | histogram | `model` | KV-cache pressure *approximation*, see below. |
+
+Inference series keep their values after a model unloads, so counters
+stay monotonic. They start from zero when the exporter restarts, which
+`rate()` and `increase()` handle as a counter reset.
+
+`lmstudio_context_utilization_ratio` observes, per request,
+`(promptTokensCount + predictedTokensCount) / contextLength` of the local
+loaded model. It only approximates KV-cache pressure. It is not a
+measurement of KV-cache memory. It sees one request at a time, while up to
+`parallel` concurrent requests share the window. It is not observed when
+the model's context length is unknown.
+
+### Exporter health
+
+| Metric | Type | Labels | Notes |
+| --- | --- | --- | --- |
+| `lmstudio_exporter_build_info` | gauge | `version`, `commit`, `build_date` | Always 1. |
+| `lmstudio_exporter_poll_success` | gauge | | 0 when the last `lms` poll failed or timed out. |
+| `lmstudio_exporter_last_poll_timestamp_seconds` | gauge | | Last poll attempt. |
+| `lmstudio_exporter_log_stream_enabled` | gauge | | 0 with `--lms.disable-log-stream`. |
+| `lmstudio_exporter_log_stream_up` | gauge | | 1 while the `lms log stream` child is running. |
+| `lmstudio_exporter_log_events_total` | counter | | Non-empty lines read from the stream. |
+| `lmstudio_exporter_log_parse_errors_total` | counter | `reason` | All three reasons are exported from start-up, at 0. |
+
+Parse-error reasons: `malformed` means a line that is not one JSON object
+of the expected shape. `missing_stats` means an `llm.prediction.output`
+event without `stats`, which signals LM Studio schema drift. `too_long`
+means a line over 32 MiB, which is drained and skipped; the stream keeps
+running.
+
+### Metrics that can be absent
+
+| Metric | Absent when | Why |
+| --- | --- | --- |
+| `lmstudio_accepted_draft_tokens_total` | No draft model is loaded | LM Studio reports `acceptedDraftTokensCount` only during speculative decoding. A constant 0 would read as "drafts are all rejected". |
+| Inference histograms and counters for a model | The model has completed no request since the exporter started | Series are created by the first event. |
+| `lmstudio_model_context_length_tokens`, `_parallelism`, `_size_bytes` | `lms ps` omits the field or reports 0 | |
+| `lmstudio_context_utilization_ratio` | The model's context length is unknown | |
+
+Not exported at all: reasoning-token counts and per-request model-load
+time. LM Studio 0.4.x does not include them in log-stream `stats`. Even for
+a thinking model whose `/v1` response reports
+`completion_tokens_details.reasoning_tokens`, the stream has no such field,
+and a metric that could only ever be 0 would mislead.
 
 ## Prometheus
 
-Example scrape configuration:
+The exporter runs on the Mac; Prometheus scrapes it over the LAN:
 
 ```yaml
 scrape_configs:
   - job_name: lmstudio
     scrape_interval: 15s
+    scrape_timeout: 5s
     static_configs:
       - targets:
-          - mac-mini:9103
+          - mac-studio.lan:9103
+        labels:
+          host: mac-studio
 ```
 
-If Prometheus runs on another machine, ensure TCP/9103 is reachable only from
-trusted monitoring hosts.
+A scrape reads an in-memory snapshot and never runs `lms`, so it answers
+in milliseconds even when LM Studio is hung. Example alerts are in
+[`examples/alerts.yml`](examples/alerts.yml).
 
-## Metrics
+Example queries:
 
-Core state metrics:
+```promql
+# p95 time to first token per model, last 15 minutes
+histogram_quantile(0.95, sum by (model, le) (rate(lmstudio_time_to_first_token_seconds_bucket[15m])))
 
-- `lmstudio_up`
-- `lmstudio_loaded_models`
-- `lmstudio_model_loaded{model,type}`
-- `lmstudio_model_generating{model,type}`
-- `lmstudio_model_queue_depth{model,type}`
-- `lmstudio_model_context_length_tokens{model,type}`
-- `lmstudio_model_parallelism{model,type}`
-- `lmstudio_model_size_bytes{model,type}`
-
-Inference metrics:
-
-- `lmstudio_requests_total{model}`
-- `lmstudio_input_tokens_total{model}`
-- `lmstudio_output_tokens_total{model}`
-- `lmstudio_reasoning_tokens_total{model}`
-- `lmstudio_accepted_draft_tokens_total{model}`
-- `lmstudio_input_tokens_last{model}`
-- `lmstudio_output_tokens_last{model}`
-- `lmstudio_context_tokens_last{model}`
-- `lmstudio_context_utilization_ratio_last{model}`
-- `lmstudio_tokens_per_second_last{model}`
-- `lmstudio_tokens_per_second{model}` (histogram)
-- `lmstudio_time_to_first_token_seconds{model}` (histogram)
-- `lmstudio_model_load_seconds{model}` (histogram)
-- `lmstudio_generation_seconds{model}` (histogram)
-
-Exporter self-monitoring:
-
-- `lmstudio_exporter_build_info`
-- `lmstudio_exporter_poll_success`
-- `lmstudio_exporter_last_poll_timestamp_seconds`
-- `lmstudio_exporter_log_stream_up`
-- `lmstudio_exporter_log_events_total`
-- `lmstudio_exporter_log_parse_errors_total`
-
-Some optional model and inference metrics appear only when the installed LM
-Studio version includes the corresponding fields in its CLI JSON output.
-
-The `*_last` token gauges describe the most recently completed prediction for
-which LM Studio reported the relevant token counts. `lmstudio_context_tokens_last`
-is input plus output tokens for that prediction.
-`lmstudio_context_utilization_ratio_last` divides that value by the configured
-model context length reported by `lms ps`.
-
-This ratio is a **context/KV-cache pressure proxy**, not a measurement of actual
-KV-cache memory allocation or live cache occupancy. It updates after a completed
-prediction and is emitted only when the exporter has both input-token data and a
-known context length for the model.
-
-## Command-line options
-
-```text
---web.listen-address=:9103
---web.telemetry-path=/metrics
---lms.path=lms
---lms.poll-interval=5s
---lms.command-timeout=4s
---lms.disable-log-stream=false
---log.level=info
---log.format=text
+# Requests cut off by the token limit, as a share of all requests
+sum by (model) (rate(lmstudio_requests_total{stop_reason="maxPredictedTokensReached"}[1h]))
+  / sum by (model) (rate(lmstudio_requests_total[1h]))
 ```
-
-Use `--lms.disable-log-stream` if you only want daemon/model state metrics.
 
 ## macOS launchd
 
-`packaging/launchd/io.github.exsor65.lmstudio-exporter.plist.example` is a
-LaunchAgent template. Replace:
+The exporter needs the local `lms` CLI and the user's LM Studio daemon, so
+it runs as a per-user LaunchAgent, not in Docker and not as a system
+daemon. The template is
+[`packaging/launchd/io.github.exsor65.lmstudio-exporter.plist.example`](packaging/launchd/io.github.exsor65.lmstudio-exporter.plist.example).
+It expects the binary at `~/bin/lmstudio-exporter` and `lms` at
+`~/.lmstudio/bin/lms`, and logs to `~/Library/Logs/lmstudio-exporter.log`.
+launchd does not expand `~`, so the install step renders absolute paths.
 
-- `__EXPORTER_PATH__` with the absolute exporter binary path.
-- `__LMS_PATH__` with the absolute `lms` path.
+Install:
 
-Then copy the rendered plist into `~/Library/LaunchAgents/` and load it with
-`launchctl`. A LaunchAgent is intentional for the first release because `lms`
-and llmster are normally installed in the user's environment.
+```sh
+make build
+mkdir -p ~/bin ~/Library/LaunchAgents ~/Library/Logs
+install -m 0755 bin/lmstudio-exporter ~/bin/lmstudio-exporter
+sed "s|__HOME__|$HOME|g" \
+  packaging/launchd/io.github.exsor65.lmstudio-exporter.plist.example \
+  > ~/Library/LaunchAgents/io.github.exsor65.lmstudio-exporter.plist
+plutil -lint ~/Library/LaunchAgents/io.github.exsor65.lmstudio-exporter.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.github.exsor65.lmstudio-exporter.plist
+```
+
+Check it:
+
+```sh
+launchctl print "gui/$(id -u)/io.github.exsor65.lmstudio-exporter" | grep -E 'state|pid'
+curl -fsS http://127.0.0.1:9103/readyz
+tail ~/Library/Logs/lmstudio-exporter.log
+```
+
+To change flags (such as `--web.listen-address`), edit the installed
+plist, then `bootout` and `bootstrap` it again. After replacing the binary,
+restart it:
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/io.github.exsor65.lmstudio-exporter"
+```
+
+Uninstall:
+
+```sh
+launchctl bootout "gui/$(id -u)/io.github.exsor65.lmstudio-exporter"
+rm ~/Library/LaunchAgents/io.github.exsor65.lmstudio-exporter.plist
+rm ~/bin/lmstudio-exporter
+rm ~/Library/Logs/lmstudio-exporter.log
+```
+
+On `bootout` or logout, launchd sends SIGTERM. The exporter stops serving,
+kills and reaps its `lms log stream` child, and exits within about 10
+seconds, inside the plist's 20-second `ExitTimeOut`.
+
+## Privacy
+
+`lms log stream --filter output` still includes each full reply, and
+without the filter it includes the whole rendered prompt. The exporter:
+
+- decodes each line into a struct that has no field for reply or prompt
+  text, so that text is never copied into a Go value;
+- zeroes its line buffer after each line;
+- never logs a line, never wraps a line or a JSON decoder error (which can
+  quote input) into an error, and counts unparseable lines instead;
+- discards stderr of every `lms` command it runs, and reports only exit
+  status;
+- exports only numeric stats and the model identifier, and reduces
+  `stopReason` to a label-safe token.
+
+There is no verbose mode that changes this; `--log.level=debug` adds poll
+failure messages only. A test feeds malformed lines and `lms` stderr
+carrying a canary string, and asserts the canary reaches neither the logs
+(at debug level) nor `/metrics`.
 
 ## Design notes
 
-The exporter intentionally does not sit in front of LM Studio's REST or
-OpenAI-compatible endpoints. Existing clients continue talking directly to LM
-Studio. `lmstudio-exporter` is observational only.
+The exporter does not sit in front of LM Studio's REST or OpenAI-compatible
+endpoints. Cline, scripts and LM Link keep talking directly to LM Studio;
+`lmstudio-exporter` only observes.
 
-The CLI JSON schema is not fully documented. The parser accepts common
-snake_case and camelCase field spellings and ignores unknown fields so routine
-LM Studio additions do not break the exporter. `lmstudio_exporter_poll_success`
-and `lmstudio_exporter_log_parse_errors_total` make schema incompatibilities
-visible.
+The log-stream parser decodes the schema observed from LM Studio 0.4.x
+(event under `data`, stats under `data.stats`, camelCase keys) and reads
+only `llm.prediction.output` events. The `lms ps` parser is lenient about
+field spellings and ignores unknown fields. `lmstudio_exporter_poll_success`
+and `lmstudio_exporter_log_parse_errors_total` make schema changes visible.
+See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 

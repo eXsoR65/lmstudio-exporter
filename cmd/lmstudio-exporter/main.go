@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -25,6 +27,11 @@ var (
 func main() {
 	cfg, err := config.Parse(os.Args[1:], os.Stderr)
 	if err != nil {
+		// flag already printed its own errors (and -h usage); validation
+		// errors were silent before, which left launchd logs empty.
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "lmstudio-exporter:", err)
+		}
 		os.Exit(2)
 	}
 	if cfg.ShowVersion {

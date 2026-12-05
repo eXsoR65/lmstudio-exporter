@@ -68,18 +68,19 @@ type Store struct {
 	LogStreamEnabled bool
 	LogStreamUp      bool
 	LogEventsTotal   uint64
-	LogParseErrors   uint64
+	LogParseErrors   map[string]uint64
 	Models           map[ModelKey]ModelState
 	Inference        map[string]*InferenceState
 }
 
 func NewStore(version, commit, buildDate string) *Store {
 	return &Store{
-		Version:   version,
-		Commit:    commit,
-		BuildDate: buildDate,
-		Models:    make(map[ModelKey]ModelState),
-		Inference: make(map[string]*InferenceState),
+		Version:        version,
+		Commit:         commit,
+		BuildDate:      buildDate,
+		LogParseErrors: make(map[string]uint64),
+		Models:         make(map[ModelKey]ModelState),
+		Inference:      make(map[string]*InferenceState),
 	}
 }
 
@@ -140,10 +141,12 @@ func (s *Store) IncLogEvent() {
 	s.LogEventsTotal++
 }
 
-func (s *Store) IncLogParseError() {
+// IncLogParseError counts one unusable line. reason is one of the
+// lms.ParseError* constants, a fixed set, so it is safe as a label.
+func (s *Store) IncLogParseError(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.LogParseErrors++
+	s.LogParseErrors[reason]++
 }
 
 func (s *Store) ObservePrediction(stats lms.PredictionStats) {
@@ -223,7 +226,7 @@ type Snapshot struct {
 	LogStreamEnabled           bool
 	LogStreamUp                bool
 	LogEventsTotal             uint64
-	LogParseErrors             uint64
+	LogParseErrors             map[string]uint64
 	Models                     []ModelState
 	Inference                  map[string]InferenceSnapshot
 }
@@ -269,7 +272,7 @@ func (s *Store) Snapshot() Snapshot {
 		LogStreamEnabled: s.LogStreamEnabled,
 		LogStreamUp:      s.LogStreamUp,
 		LogEventsTotal:   s.LogEventsTotal,
-		LogParseErrors:   s.LogParseErrors,
+		LogParseErrors:   copyCounts(s.LogParseErrors),
 		Inference:        make(map[string]InferenceSnapshot, len(s.Inference)),
 	}
 	for _, model := range s.Models {

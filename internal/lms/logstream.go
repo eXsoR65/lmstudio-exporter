@@ -31,6 +31,13 @@ const (
 	streamWaitDelay = 2 * time.Second
 )
 
+// Parse-error reasons passed to OnParseError, used as a metric label.
+const (
+	ParseErrorMalformed    = "malformed"
+	ParseErrorMissingStats = "missing_stats"
+	ParseErrorTooLong      = "too_long"
+)
+
 // ErrLineTooLong reports a line longer than the reader's limit. It carries no
 // line content.
 var ErrLineTooLong = errors.New("log line exceeds size limit")
@@ -46,7 +53,7 @@ var logStreamArgs = []string{
 type LogStreamCallbacks struct {
 	OnStats      func(PredictionStats)
 	OnState      func(bool)
-	OnParseError func()
+	OnParseError func(reason string)
 	OnEvent      func()
 }
 
@@ -168,7 +175,7 @@ func (s LogStreamer) consume(r io.Reader) error {
 		switch {
 		case errors.Is(err, ErrLineTooLong):
 			s.event()
-			s.parseError()
+			s.parseError(ParseErrorTooLong)
 		case err != nil:
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -192,8 +199,10 @@ func (s LogStreamer) handleLine(line []byte) {
 	s.event()
 	stats, ok, err := ParsePredictionStats(line)
 	switch {
+	case errors.Is(err, ErrMissingStats):
+		s.parseError(ParseErrorMissingStats)
 	case err != nil:
-		s.parseError()
+		s.parseError(ParseErrorMalformed)
 	case ok && s.Callbacks.OnStats != nil:
 		s.Callbacks.OnStats(stats)
 	}
@@ -205,9 +214,9 @@ func (s LogStreamer) event() {
 	}
 }
 
-func (s LogStreamer) parseError() {
+func (s LogStreamer) parseError(reason string) {
 	if s.Callbacks.OnParseError != nil {
-		s.Callbacks.OnParseError()
+		s.Callbacks.OnParseError(reason)
 	}
 }
 

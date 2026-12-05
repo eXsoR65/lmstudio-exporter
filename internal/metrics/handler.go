@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/eXsoR65/lmstudio-exporter/internal/lms"
 )
 
 type Handler struct {
@@ -19,6 +21,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeMetrics(w, h.Store.Snapshot())
 }
+
+// parseErrorReasons are always exported, at 0 until seen, so that
+// increase() in an alert sees the first error instead of a new series.
+var parseErrorReasons = []string{lms.ParseErrorMalformed, lms.ParseErrorMissingStats, lms.ParseErrorTooLong}
 
 func writeMetrics(w io.Writer, s Snapshot) {
 	metricHeader(w, "lmstudio_exporter_build_info", "A metric with a constant '1' value labeled by exporter build information.", "gauge")
@@ -38,8 +44,10 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	fmt.Fprintf(w, "lmstudio_exporter_log_stream_up %d\n", boolFloat(s.LogStreamUp))
 	metricHeader(w, "lmstudio_exporter_log_events_total", "Number of JSON log stream events observed by the exporter.", "counter")
 	fmt.Fprintf(w, "lmstudio_exporter_log_events_total %d\n", s.LogEventsTotal)
-	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Number of LM Studio log stream events that could not be parsed.", "counter")
-	fmt.Fprintf(w, "lmstudio_exporter_log_parse_errors_total %d\n", s.LogParseErrors)
+	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Log stream lines that yielded no stats, by reason: malformed (not valid JSON of the expected shape), missing_stats (prediction output without stats; schema drift), too_long (line over the size limit).", "counter")
+	for _, reason := range parseErrorReasons {
+		fmt.Fprintf(w, "lmstudio_exporter_log_parse_errors_total{reason=%s} %d\n", label(reason), s.LogParseErrors[reason])
+	}
 
 	metricHeader(w, "lmstudio_loaded_models", "Number of models currently reported as loaded by lms ps, including LM Link remote models.", "gauge")
 	fmt.Fprintf(w, "lmstudio_loaded_models %d\n", len(s.Models))

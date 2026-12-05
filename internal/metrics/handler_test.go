@@ -171,3 +171,16 @@ func assertValidExposition(t *testing.T, out string) {
 		}
 	}
 }
+
+// Every reason is exported from the start so increase() sees the first error.
+func TestParseErrorReasonsExportedAtZero(t *testing.T) {
+	store := NewStore("", "", "")
+	out := render(store)
+	mustContain(t, out,
+		`lmstudio_exporter_log_parse_errors_total{reason="malformed"} 0`,
+		`lmstudio_exporter_log_parse_errors_total{reason="missing_stats"} 0`,
+		`lmstudio_exporter_log_parse_errors_total{reason="too_long"} 0`,
+	)
+	store.IncLogParseError(lms.ParseErrorTooLong)
+	mustContain(t, render(store), `lmstudio_exporter_log_parse_errors_total{reason="too_long"} 1`)
+}

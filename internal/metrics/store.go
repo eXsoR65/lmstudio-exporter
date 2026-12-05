@@ -20,6 +20,12 @@ var (
 	ttftBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120}
 	// Total request time, from a one-line reply to a long agentic turn.
 	generationBuckets = []float64{0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600}
+	// Powers of two from 128 to 256Ki tokens: chat turns sit at the bottom,
+	// Cline-style agent prompts (system prompt + tool definitions + history)
+	// at 16K-128K.
+	promptTokenBuckets = []float64{128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144}
+	// Fraction of the loaded context window one request used.
+	contextRatioBuckets = []float64{0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 1}
 )
 
 // ModelKey identifies a loaded model. Remote is part of the key because LM
@@ -42,6 +48,11 @@ type ModelState struct {
 	SizeBytes     float64
 }
 
+// InferenceState accumulates per-model counters and histograms from the log
+// stream. Unlike ModelState it is never dropped when a model unloads:
+// dropping a counter and re-creating it on the next load reads as a reset,
+// and rate() over an idle counter is already 0. Nothing in it is a
+// point-in-time value that could go stale.
 type InferenceState struct {
 	// RequestsByStopReason counts completed predictions by sanitized
 	// stopReason (see lms.PredictionStats.StopReason).
@@ -51,21 +62,24 @@ type InferenceState struct {
 	// DraftTokensTotal is exported only once HasDraftTokens is set: LM Studio
 	// reports acceptedDraftTokensCount only with a draft model loaded, and a
 	// constant 0 would read as "speculative decoding accepts nothing".
-	DraftTokensTotal            float64
-	HasDraftTokens              bool
-	LastInputTokens             float64
-	HasLastInputTokens          bool
-	LastOutputTokens            float64
-	HasLastOutputTokens         bool
-	LastContextTokens           float64
-	HasLastContextTokens        bool
-	LastContextUtilizationRatio float64
-	HasLastContextUtilization   bool
-	LastTokensPerSecond         float64
-	HasLastTPS                  bool
-	TPS                         *histogram
-	TTFT                        *histogram
-	Generation                  *histogram
+	DraftTokensTotal   float64
+	HasDraftTokens     bool
+	TPS                *histogram
+	TTFT               *histogram
+	Generation         *histogram
+	PromptTokens       *histogram
+	ContextUtilization *histogram
+}
+
+func newInferenceState() *InferenceState {
+	return &InferenceState{
+		RequestsByStopReason: make(map[string]uint64),
+		TPS:                  newHistogram(tpsBuckets),
+		TTFT:                 newHistogram(ttftBuckets),
+		Generation:           newHistogram(generationBuckets),
+		PromptTokens:         newHistogram(promptTokenBuckets),
+		ContextUtilization:   newHistogram(contextRatioBuckets),
+	}
 }
 
 type Store struct {
@@ -98,6 +112,8 @@ func NewStore(version, commit, buildDate string) *Store {
 	}
 }
 
+// SetPoll replaces the loaded-model set. Models missing from the new set
+// (unloaded) disappear from /metrics rather than keeping their last values.
 func (s *Store) SetPoll(status lms.DaemonStatus, models []lms.Model, success bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,43 +185,31 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 
 	state := s.Inference[stats.Model]
 	if state == nil {
-		state = &InferenceState{
-			RequestsByStopReason: make(map[string]uint64),
-			TPS:                  newHistogram(tpsBuckets),
-			TTFT:                 newHistogram(ttftBuckets),
-			Generation:           newHistogram(generationBuckets),
-		}
+		state = newInferenceState()
 		s.Inference[stats.Model] = state
 	}
 	state.RequestsByStopReason[stats.StopReason]++
 	if stats.HasInputTokens {
 		state.InputTokensTotal += stats.InputTokens
-		state.LastInputTokens = stats.InputTokens
-		state.HasLastInputTokens = true
-
+		state.PromptTokens.Observe(stats.InputTokens)
 		contextTokens := stats.InputTokens
 		if stats.HasOutputTokens {
 			contextTokens += stats.OutputTokens
 		}
+		// Approximates KV-cache pressure only: the window is shared by up to
+		// `parallel` concurrent requests, and this sees one at a time.
 		if ctxLen := s.localContextLength(stats.Model); ctxLen > 0 {
-			state.LastContextTokens = contextTokens
-			state.HasLastContextTokens = true
-			state.LastContextUtilizationRatio = contextTokens / ctxLen
-			state.HasLastContextUtilization = true
+			state.ContextUtilization.Observe(contextTokens / ctxLen)
 		}
 	}
 	if stats.HasOutputTokens {
 		state.OutputTokensTotal += stats.OutputTokens
-		state.LastOutputTokens = stats.OutputTokens
-		state.HasLastOutputTokens = true
 	}
 	if stats.HasDraftTokens {
 		state.DraftTokensTotal += stats.AcceptedDraftTokens
 		state.HasDraftTokens = true
 	}
 	if stats.HasTokensPerSecond {
-		state.LastTokensPerSecond = stats.TokensPerSecond
-		state.HasLastTPS = true
 		state.TPS.Observe(stats.TokensPerSecond)
 	}
 	if stats.HasTTFT {
@@ -253,22 +257,12 @@ type HistogramSnapshot struct {
 }
 
 type InferenceSnapshot struct {
-	RequestsByStopReason        map[string]uint64
-	InputTokensTotal            float64
-	OutputTokensTotal           float64
-	DraftTokensTotal            float64
-	HasDraftTokens              bool
-	LastInputTokens             float64
-	HasLastInputTokens          bool
-	LastOutputTokens            float64
-	HasLastOutputTokens         bool
-	LastContextTokens           float64
-	HasLastContextTokens        bool
-	LastContextUtilizationRatio float64
-	HasLastContextUtilization   bool
-	LastTokensPerSecond         float64
-	HasLastTPS                  bool
-	TPS, TTFT, Generation       HistogramSnapshot
+	RequestsByStopReason                                    map[string]uint64
+	InputTokensTotal                                        float64
+	OutputTokensTotal                                       float64
+	DraftTokensTotal                                        float64
+	HasDraftTokens                                          bool
+	TPS, TTFT, Generation, PromptTokens, ContextUtilization HistogramSnapshot
 }
 
 func (s *Store) Snapshot() Snapshot {
@@ -301,24 +295,16 @@ func (s *Store) Snapshot() Snapshot {
 	})
 	for model, inf := range s.Inference {
 		snap.Inference[model] = InferenceSnapshot{
-			RequestsByStopReason:        copyCounts(inf.RequestsByStopReason),
-			InputTokensTotal:            inf.InputTokensTotal,
-			OutputTokensTotal:           inf.OutputTokensTotal,
-			DraftTokensTotal:            inf.DraftTokensTotal,
-			HasDraftTokens:              inf.HasDraftTokens,
-			LastInputTokens:             inf.LastInputTokens,
-			HasLastInputTokens:          inf.HasLastInputTokens,
-			LastOutputTokens:            inf.LastOutputTokens,
-			HasLastOutputTokens:         inf.HasLastOutputTokens,
-			LastContextTokens:           inf.LastContextTokens,
-			HasLastContextTokens:        inf.HasLastContextTokens,
-			LastContextUtilizationRatio: inf.LastContextUtilizationRatio,
-			HasLastContextUtilization:   inf.HasLastContextUtilization,
-			LastTokensPerSecond:         inf.LastTokensPerSecond,
-			HasLastTPS:                  inf.HasLastTPS,
-			TPS:                         snapshotHistogram(inf.TPS),
-			TTFT:                        snapshotHistogram(inf.TTFT),
-			Generation:                  snapshotHistogram(inf.Generation),
+			RequestsByStopReason: copyCounts(inf.RequestsByStopReason),
+			InputTokensTotal:     inf.InputTokensTotal,
+			OutputTokensTotal:    inf.OutputTokensTotal,
+			DraftTokensTotal:     inf.DraftTokensTotal,
+			HasDraftTokens:       inf.HasDraftTokens,
+			TPS:                  snapshotHistogram(inf.TPS),
+			TTFT:                 snapshotHistogram(inf.TTFT),
+			Generation:           snapshotHistogram(inf.Generation),
+			PromptTokens:         snapshotHistogram(inf.PromptTokens),
+			ContextUtilization:   snapshotHistogram(inf.ContextUtilization),
 		}
 	}
 	return snap

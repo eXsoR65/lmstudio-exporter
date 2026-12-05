@@ -40,9 +40,9 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	fmt.Fprintf(w, "lmstudio_exporter_last_poll_timestamp_seconds %s\n", float(s.LastPollUnix))
 	metricHeader(w, "lmstudio_exporter_log_stream_enabled", "Whether inference-stat collection from lms log stream is enabled.", "gauge")
 	fmt.Fprintf(w, "lmstudio_exporter_log_stream_enabled %d\n", boolFloat(s.LogStreamEnabled))
-	metricHeader(w, "lmstudio_exporter_log_stream_up", "Whether the lms log stream subprocess is currently connected.", "gauge")
+	metricHeader(w, "lmstudio_exporter_log_stream_up", "Whether the lms log stream subprocess is currently running.", "gauge")
 	fmt.Fprintf(w, "lmstudio_exporter_log_stream_up %d\n", boolFloat(s.LogStreamUp))
-	metricHeader(w, "lmstudio_exporter_log_events_total", "Number of JSON log stream events observed by the exporter.", "counter")
+	metricHeader(w, "lmstudio_exporter_log_events_total", "Number of non-empty lines read from lms log stream.", "counter")
 	fmt.Fprintf(w, "lmstudio_exporter_log_events_total %d\n", s.LogEventsTotal)
 	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Log stream lines that yielded no stats, by reason: malformed (not valid JSON of the expected shape), missing_stats (prediction output without stats; schema drift), too_long (line over the size limit).", "counter")
 	for _, reason := range parseErrorReasons {
@@ -70,8 +70,7 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	}
 
 	inferenceMetricHeaders(w)
-	models := sortedKeys(s.Inference)
-	for _, model := range models {
+	for _, model := range sortedKeys(s.Inference) {
 		inf := s.Inference[model]
 		labels := "model=" + label(model)
 		for _, reason := range sortedKeys(inf.RequestsByStopReason) {
@@ -82,24 +81,11 @@ func writeMetrics(w io.Writer, s Snapshot) {
 		if inf.HasDraftTokens {
 			fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
 		}
-		if inf.HasLastInputTokens {
-			fmt.Fprintf(w, "lmstudio_input_tokens_last{%s} %s\n", labels, float(inf.LastInputTokens))
-		}
-		if inf.HasLastOutputTokens {
-			fmt.Fprintf(w, "lmstudio_output_tokens_last{%s} %s\n", labels, float(inf.LastOutputTokens))
-		}
-		if inf.HasLastContextTokens {
-			fmt.Fprintf(w, "lmstudio_context_tokens_last{%s} %s\n", labels, float(inf.LastContextTokens))
-		}
-		if inf.HasLastContextUtilization {
-			fmt.Fprintf(w, "lmstudio_context_utilization_ratio_last{%s} %s\n", labels, float(inf.LastContextUtilizationRatio))
-		}
-		if inf.HasLastTPS {
-			fmt.Fprintf(w, "lmstudio_tokens_per_second_last{%s} %s\n", labels, float(inf.LastTokensPerSecond))
-		}
 		writeHistogram(w, "lmstudio_tokens_per_second", labels, inf.TPS)
 		writeHistogram(w, "lmstudio_time_to_first_token_seconds", labels, inf.TTFT)
 		writeHistogram(w, "lmstudio_generation_seconds", labels, inf.Generation)
+		writeHistogram(w, "lmstudio_prompt_tokens", labels, inf.PromptTokens)
+		writeHistogram(w, "lmstudio_context_utilization_ratio", labels, inf.ContextUtilization)
 	}
 }
 
@@ -114,17 +100,14 @@ func modelMetricHeaders(w io.Writer) {
 
 func inferenceMetricHeaders(w io.Writer) {
 	metricHeader(w, "lmstudio_requests_total", "Completed predictions observed from LM Studio, by stop reason.", "counter")
-	metricHeader(w, "lmstudio_input_tokens_total", "Input tokens observed in completed predictions.", "counter")
-	metricHeader(w, "lmstudio_output_tokens_total", "Output tokens observed in completed predictions.", "counter")
+	metricHeader(w, "lmstudio_input_tokens_total", "Prompt tokens observed in completed predictions.", "counter")
+	metricHeader(w, "lmstudio_output_tokens_total", "Predicted tokens observed in completed predictions.", "counter")
 	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens. Absent until LM Studio reports the field (only with a draft model loaded).", "counter")
-	metricHeader(w, "lmstudio_input_tokens_last", "Input tokens in the most recently completed prediction that reported an input token count.", "gauge")
-	metricHeader(w, "lmstudio_output_tokens_last", "Output tokens in the most recently completed prediction that reported an output token count.", "gauge")
-	metricHeader(w, "lmstudio_context_tokens_last", "Input plus output tokens for the most recently completed prediction with input-token data and a known model context length.", "gauge")
-	metricHeader(w, "lmstudio_context_utilization_ratio_last", "Context-pressure proxy for the most recently completed prediction: input plus output tokens divided by configured model context length.", "gauge")
-	metricHeader(w, "lmstudio_tokens_per_second_last", "Token generation speed for the most recently completed prediction.", "gauge")
 	metricHeader(w, "lmstudio_tokens_per_second", "Distribution of token generation speed for completed predictions.", "histogram")
-	metricHeader(w, "lmstudio_time_to_first_token_seconds", "Distribution of time to first token for completed predictions.", "histogram")
-	metricHeader(w, "lmstudio_generation_seconds", "Distribution of total generation duration when reported by LM Studio.", "histogram")
+	metricHeader(w, "lmstudio_time_to_first_token_seconds", "Distribution of time to first token, including prompt processing, for completed predictions.", "histogram")
+	metricHeader(w, "lmstudio_generation_seconds", "Distribution of total prediction time, including prompt processing.", "histogram")
+	metricHeader(w, "lmstudio_prompt_tokens", "Distribution of prompt tokens per completed prediction.", "histogram")
+	metricHeader(w, "lmstudio_context_utilization_ratio", "Approximate KV-cache pressure: per prediction, (prompt + predicted tokens) / loaded context length. Not a measurement of KV-cache memory; concurrent requests sharing the window are not summed.", "histogram")
 }
 
 func metricHeader(w io.Writer, name, help, typ string) {

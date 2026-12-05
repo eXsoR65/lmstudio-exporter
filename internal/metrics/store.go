@@ -19,9 +19,11 @@ type ModelState struct {
 }
 
 type InferenceState struct {
-	RequestsTotal     uint64
-	InputTokensTotal  float64
-	OutputTokensTotal float64
+	// RequestsByStopReason counts completed predictions by sanitized
+	// stopReason (see lms.PredictionStats.StopReason).
+	RequestsByStopReason map[string]uint64
+	InputTokensTotal     float64
+	OutputTokensTotal    float64
 	// DraftTokensTotal is exported only once HasDraftTokens is set: LM Studio
 	// reports acceptedDraftTokensCount only with a draft model loaded, and a
 	// constant 0 would read as "speculative decoding accepts nothing".
@@ -140,13 +142,14 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	state := s.Inference[stats.Model]
 	if state == nil {
 		state = &InferenceState{
-			TPS:        newHistogram([]float64{1, 2, 5, 10, 20, 30, 40, 60, 100, 200}),
-			TTFT:       newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}),
-			Generation: newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600}),
+			RequestsByStopReason: make(map[string]uint64),
+			TPS:                  newHistogram([]float64{1, 2, 5, 10, 20, 30, 40, 60, 100, 200}),
+			TTFT:                 newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}),
+			Generation:           newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600}),
 		}
 		s.Inference[stats.Model] = state
 	}
-	state.RequestsTotal++
+	state.RequestsByStopReason[stats.StopReason]++
 	if stats.HasInputTokens {
 		state.InputTokensTotal += stats.InputTokens
 		state.LastInputTokens = stats.InputTokens
@@ -213,7 +216,7 @@ type HistogramSnapshot struct {
 }
 
 type InferenceSnapshot struct {
-	RequestsTotal               uint64
+	RequestsByStopReason        map[string]uint64
 	InputTokensTotal            float64
 	OutputTokensTotal           float64
 	DraftTokensTotal            float64
@@ -255,7 +258,7 @@ func (s *Store) Snapshot() Snapshot {
 	sort.Slice(snap.Models, func(i, j int) bool { return snap.Models[i].Identifier < snap.Models[j].Identifier })
 	for model, inf := range s.Inference {
 		snap.Inference[model] = InferenceSnapshot{
-			RequestsTotal:               inf.RequestsTotal,
+			RequestsByStopReason:        copyCounts(inf.RequestsByStopReason),
 			InputTokensTotal:            inf.InputTokensTotal,
 			OutputTokensTotal:           inf.OutputTokensTotal,
 			DraftTokensTotal:            inf.DraftTokensTotal,
@@ -276,6 +279,14 @@ func (s *Store) Snapshot() Snapshot {
 		}
 	}
 	return snap
+}
+
+func copyCounts(m map[string]uint64) map[string]uint64 {
+	out := make(map[string]uint64, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 func snapshotHistogram(h *histogram) HistogramSnapshot {

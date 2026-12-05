@@ -19,7 +19,10 @@ type Model struct {
 // PredictionStats holds the numeric fields of one completed prediction. It
 // deliberately has no field for prompt or reply text.
 type PredictionStats struct {
-	Model               string
+	Model string
+	// StopReason is LM Studio's stopReason, reduced to a label-safe token by
+	// sanitizeStopReason ("unknown" when absent, "other" when unusable).
+	StopReason          string
 	InputTokens         float64
 	OutputTokens        float64
 	AcceptedDraftTokens float64

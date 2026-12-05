@@ -53,6 +53,7 @@ type logEvent struct {
 // logStats lists only fields LM Studio defines for prediction stats. Pointers
 // distinguish "absent" from 0 so absent fields never become a misleading 0.
 type logStats struct {
+	StopReason           string   `json:"stopReason"`
 	TokensPerSecond      *float64 `json:"tokensPerSecond"`
 	TimeToFirstTokenSec  *float64 `json:"timeToFirstTokenSec"`
 	TotalTimeSec         *float64 `json:"totalTimeSec"`
@@ -86,7 +87,8 @@ func ParsePredictionStats(data []byte) (stats PredictionStats, ok bool, err erro
 
 	st := ev.Stats
 	stats = PredictionStats{
-		Model: ev.ModelIdentifier,
+		Model:      ev.ModelIdentifier,
+		StopReason: sanitizeStopReason(st.StopReason),
 	}
 	if stats.Model == "" {
 		stats.Model = "unknown"
@@ -107,4 +109,28 @@ func nonNegative(p *float64) (float64, bool) {
 		return 0, false
 	}
 	return *p, true
+}
+
+// maxStopReasonLen bounds the stop_reason label. LM Studio's values are short
+// camelCase words (eosFound, toolCalls, maxPredictedTokensReached).
+const maxStopReasonLen = 48
+
+// sanitizeStopReason turns stopReason into a label value without hard-coding
+// LM Studio's set, which grows over releases. Anything that does not look
+// like an identifier becomes "other", so a malformed or hostile value cannot
+// create unbounded series or carry arbitrary text into /metrics.
+func sanitizeStopReason(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	if len(s) > maxStopReasonLen {
+		return "other"
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return "other"
+		}
+	}
+	return s
 }

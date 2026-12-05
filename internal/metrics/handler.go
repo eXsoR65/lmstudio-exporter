@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -61,11 +62,13 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	}
 
 	inferenceMetricHeaders(w)
-	models := sortedInferenceKeys(s.Inference)
+	models := sortedKeys(s.Inference)
 	for _, model := range models {
 		inf := s.Inference[model]
 		labels := "model=" + label(model)
-		fmt.Fprintf(w, "lmstudio_requests_total{%s} %d\n", labels, inf.RequestsTotal)
+		for _, reason := range sortedKeys(inf.RequestsByStopReason) {
+			fmt.Fprintf(w, "lmstudio_requests_total{%s,stop_reason=%s} %d\n", labels, label(reason), inf.RequestsByStopReason[reason])
+		}
 		fmt.Fprintf(w, "lmstudio_input_tokens_total{%s} %s\n", labels, float(inf.InputTokensTotal))
 		fmt.Fprintf(w, "lmstudio_output_tokens_total{%s} %s\n", labels, float(inf.OutputTokensTotal))
 		if inf.HasDraftTokens {
@@ -102,7 +105,7 @@ func modelMetricHeaders(w io.Writer) {
 }
 
 func inferenceMetricHeaders(w io.Writer) {
-	metricHeader(w, "lmstudio_requests_total", "Completed model prediction events observed from LM Studio.", "counter")
+	metricHeader(w, "lmstudio_requests_total", "Completed predictions observed from LM Studio, by stop reason.", "counter")
 	metricHeader(w, "lmstudio_input_tokens_total", "Input tokens observed in completed predictions.", "counter")
 	metricHeader(w, "lmstudio_output_tokens_total", "Output tokens observed in completed predictions.", "counter")
 	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens. Absent until LM Studio reports the field (only with a draft model loaded).", "counter")
@@ -160,15 +163,11 @@ func label(v string) string {
 	return "\"" + v + "\""
 }
 
-func sortedInferenceKeys(m map[string]InferenceSnapshot) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
+	sort.Strings(keys)
 	return keys
 }

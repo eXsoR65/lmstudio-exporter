@@ -14,6 +14,7 @@ func TestMetricsOutput(t *testing.T) {
 	store.SetPoll(lms.DaemonStatus{Running: true, PID: 42}, []lms.Model{{Identifier: "qwen/test", Type: "LLM", Generating: true, QueueDepth: 2, ContextLength: 1000}}, true)
 	store.ObservePrediction(lms.PredictionStats{
 		Model:              "qwen/test",
+		StopReason:         "eosFound",
 		InputTokens:        100,
 		HasInputTokens:     true,
 		OutputTokens:       20,
@@ -32,7 +33,7 @@ func TestMetricsOutput(t *testing.T) {
 		"lmstudio_exporter_log_stream_enabled 1",
 		`lmstudio_model_generating{model="qwen/test",type="LLM"} 1`,
 		`lmstudio_model_queue_depth{model="qwen/test",type="LLM"} 2`,
-		`lmstudio_requests_total{model="qwen/test"} 1`,
+		`lmstudio_requests_total{model="qwen/test",stop_reason="eosFound"} 1`,
 		`lmstudio_input_tokens_total{model="qwen/test"} 100`,
 		`lmstudio_input_tokens_last{model="qwen/test"} 100`,
 		`lmstudio_output_tokens_last{model="qwen/test"} 20`,
@@ -73,7 +74,7 @@ func mustNotContain(t *testing.T, out string, unwanted ...string) {
 
 // realStats matches the toolCalls line captured on 2026-12-05.
 var realStats = lms.PredictionStats{
-	Model:       "qwen/test",
+	Model: "qwen/test", StopReason: "toolCalls",
 	InputTokens: 24243, HasInputTokens: true,
 	OutputTokens: 252, HasOutputTokens: true,
 	TokensPerSecond: 61.42, HasTokensPerSecond: true,

@@ -26,7 +26,7 @@ func TestParsePredictionStats(t *testing.T) {
 			line:   realLineEOS,
 			wantOK: true,
 			want: PredictionStats{
-				Model:       "qwen/qwen4-35b-a3b",
+				Model: "qwen/qwen4-35b-a3b", StopReason: "eosFound",
 				InputTokens: 26, HasInputTokens: true,
 				OutputTokens: 24, HasOutputTokens: true,
 				TokensPerSecond: 51.85, HasTokensPerSecond: true,
@@ -39,7 +39,7 @@ func TestParsePredictionStats(t *testing.T) {
 			line:   realLineTools,
 			wantOK: true,
 			want: PredictionStats{
-				Model:       "qwen/qwen4-35b-a3b",
+				Model: "qwen/qwen4-35b-a3b", StopReason: "toolCalls",
 				InputTokens: 24243, HasInputTokens: true,
 				OutputTokens: 252, HasOutputTokens: true,
 				TokensPerSecond: 61.42, HasTokensPerSecond: true,
@@ -53,26 +53,46 @@ func TestParsePredictionStats(t *testing.T) {
 			name:   "accepted draft tokens when present",
 			line:   `{"data":{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"stopReason":"eosFound","acceptedDraftTokensCount":17}}}`,
 			wantOK: true,
-			want:   PredictionStats{Model: "m", AcceptedDraftTokens: 17, HasDraftTokens: true},
+			want:   PredictionStats{Model: "m", StopReason: "eosFound", AcceptedDraftTokens: 17, HasDraftTokens: true},
+		},
+		{
+			// The set of stop reasons is LM Studio's to extend; new values
+			// pass through unchanged.
+			name:   "unknown but well-formed stopReason passes through",
+			line:   `{"data":{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"stopReason":"maxPredictedTokensReached"}}}`,
+			wantOK: true,
+			want:   PredictionStats{Model: "m", StopReason: "maxPredictedTokensReached"},
+		},
+		{
+			name:   "stopReason with spaces becomes other",
+			line:   `{"data":{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"stopReason":"stopped by user"}}}`,
+			wantOK: true,
+			want:   PredictionStats{Model: "m", StopReason: "other"},
+		},
+		{
+			name:   "missing stopReason becomes unknown",
+			line:   `{"data":{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"promptTokensCount":5}}}`,
+			wantOK: true,
+			want:   PredictionStats{Model: "m", StopReason: "unknown", InputTokens: 5, HasInputTokens: true},
 		},
 		{
 			name:   "missing modelIdentifier becomes unknown",
 			line:   `{"data":{"type":"llm.prediction.output","stats":{"stopReason":"eosFound"}}}`,
 			wantOK: true,
-			want:   PredictionStats{Model: "unknown"},
+			want:   PredictionStats{Model: "unknown", StopReason: "eosFound"},
 		},
 		{
 			// A negative add would make a counter go down.
 			name:   "negative counts are dropped",
 			line:   `{"data":{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"stopReason":"eosFound","promptTokensCount":-3,"predictedTokensCount":4}}}`,
 			wantOK: true,
-			want:   PredictionStats{Model: "m", OutputTokens: 4, HasOutputTokens: true},
+			want:   PredictionStats{Model: "m", StopReason: "eosFound", OutputTokens: 4, HasOutputTokens: true},
 		},
 		{
 			name:   "unwrapped event still parses",
 			line:   `{"type":"llm.prediction.output","modelIdentifier":"m","stats":{"stopReason":"eosFound","tokensPerSecond":9}}`,
 			wantOK: true,
-			want:   PredictionStats{Model: "m", TokensPerSecond: 9, HasTokensPerSecond: true},
+			want:   PredictionStats{Model: "m", StopReason: "eosFound", TokensPerSecond: 9, HasTokensPerSecond: true},
 		},
 		{
 			// Seen when the stream runs without --filter output.
@@ -171,5 +191,21 @@ func TestParseErrorsNeverContainInput(t *testing.T) {
 		if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), "CANARY") {
 			t.Fatalf("error leaks input: %v", err)
 		}
+	}
+}
+
+// The stop_reason label must not carry free text from the line.
+func TestStopReasonNeverCarriesFreeText(t *testing.T) {
+	line := `{"data":{"type":"llm.prediction.output","stats":{"stopReason":"` + canary + ` and more"}}}`
+	got, ok, err := ParsePredictionStats([]byte(line))
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if got.StopReason != "other" {
+		t.Fatalf("StopReason = %q, want other", got.StopReason)
+	}
+	long := strings.Repeat("a", maxStopReasonLen+1)
+	if r := sanitizeStopReason(long); r != "other" {
+		t.Fatalf("over-long stop reason = %q, want other", r)
 	}
 }

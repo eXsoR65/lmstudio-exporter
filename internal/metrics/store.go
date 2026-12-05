@@ -22,7 +22,6 @@ type InferenceState struct {
 	RequestsTotal               uint64
 	InputTokensTotal            float64
 	OutputTokensTotal           float64
-	ReasoningTokensTotal        float64
 	DraftTokensTotal            float64
 	LastInputTokens             float64
 	HasLastInputTokens          bool
@@ -36,7 +35,6 @@ type InferenceState struct {
 	HasLastTPS                  bool
 	TPS                         *histogram
 	TTFT                        *histogram
-	ModelLoad                   *histogram
 	Generation                  *histogram
 }
 
@@ -140,7 +138,6 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 		state = &InferenceState{
 			TPS:        newHistogram([]float64{1, 2, 5, 10, 20, 30, 40, 60, 100, 200}),
 			TTFT:       newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}),
-			ModelLoad:  newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120}),
 			Generation: newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600}),
 		}
 		s.Inference[stats.Model] = state
@@ -167,9 +164,6 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 		state.LastOutputTokens = stats.OutputTokens
 		state.HasLastOutputTokens = true
 	}
-	if stats.HasReasoningTokens {
-		state.ReasoningTokensTotal += stats.ReasoningTokens
-	}
 	if stats.HasDraftTokens {
 		state.DraftTokensTotal += stats.AcceptedDraftTokens
 	}
@@ -180,9 +174,6 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	}
 	if stats.HasTTFT {
 		state.TTFT.Observe(stats.TimeToFirstToken)
-	}
-	if stats.HasModelLoadTime {
-		state.ModelLoad.Observe(stats.ModelLoadTime)
 	}
 	if stats.HasGenerationTime {
 		state.Generation.Observe(stats.GenerationTime)
@@ -217,22 +208,21 @@ type HistogramSnapshot struct {
 }
 
 type InferenceSnapshot struct {
-	RequestsTotal                    uint64
-	InputTokensTotal                 float64
-	OutputTokensTotal                float64
-	ReasoningTokensTotal             float64
-	DraftTokensTotal                 float64
-	LastInputTokens                  float64
-	HasLastInputTokens               bool
-	LastOutputTokens                 float64
-	HasLastOutputTokens              bool
-	LastContextTokens                float64
-	HasLastContextTokens             bool
-	LastContextUtilizationRatio      float64
-	HasLastContextUtilization        bool
-	LastTokensPerSecond              float64
-	HasLastTPS                       bool
-	TPS, TTFT, ModelLoad, Generation HistogramSnapshot
+	RequestsTotal               uint64
+	InputTokensTotal            float64
+	OutputTokensTotal           float64
+	DraftTokensTotal            float64
+	LastInputTokens             float64
+	HasLastInputTokens          bool
+	LastOutputTokens            float64
+	HasLastOutputTokens         bool
+	LastContextTokens           float64
+	HasLastContextTokens        bool
+	LastContextUtilizationRatio float64
+	HasLastContextUtilization   bool
+	LastTokensPerSecond         float64
+	HasLastTPS                  bool
+	TPS, TTFT, Generation       HistogramSnapshot
 }
 
 func (s *Store) Snapshot() Snapshot {
@@ -262,7 +252,6 @@ func (s *Store) Snapshot() Snapshot {
 			RequestsTotal:               inf.RequestsTotal,
 			InputTokensTotal:            inf.InputTokensTotal,
 			OutputTokensTotal:           inf.OutputTokensTotal,
-			ReasoningTokensTotal:        inf.ReasoningTokensTotal,
 			DraftTokensTotal:            inf.DraftTokensTotal,
 			LastInputTokens:             inf.LastInputTokens,
 			HasLastInputTokens:          inf.HasLastInputTokens,
@@ -276,7 +265,6 @@ func (s *Store) Snapshot() Snapshot {
 			HasLastTPS:                  inf.HasLastTPS,
 			TPS:                         snapshotHistogram(inf.TPS),
 			TTFT:                        snapshotHistogram(inf.TTFT),
-			ModelLoad:                   snapshotHistogram(inf.ModelLoad),
 			Generation:                  snapshotHistogram(inf.Generation),
 		}
 	}

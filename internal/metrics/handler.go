@@ -68,7 +68,6 @@ func writeMetrics(w io.Writer, s Snapshot) {
 		fmt.Fprintf(w, "lmstudio_requests_total{%s} %d\n", labels, inf.RequestsTotal)
 		fmt.Fprintf(w, "lmstudio_input_tokens_total{%s} %s\n", labels, float(inf.InputTokensTotal))
 		fmt.Fprintf(w, "lmstudio_output_tokens_total{%s} %s\n", labels, float(inf.OutputTokensTotal))
-		fmt.Fprintf(w, "lmstudio_reasoning_tokens_total{%s} %s\n", labels, float(inf.ReasoningTokensTotal))
 		fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
 		if inf.HasLastInputTokens {
 			fmt.Fprintf(w, "lmstudio_input_tokens_last{%s} %s\n", labels, float(inf.LastInputTokens))
@@ -87,7 +86,6 @@ func writeMetrics(w io.Writer, s Snapshot) {
 		}
 		writeHistogram(w, "lmstudio_tokens_per_second", labels, inf.TPS)
 		writeHistogram(w, "lmstudio_time_to_first_token_seconds", labels, inf.TTFT)
-		writeHistogram(w, "lmstudio_model_load_seconds", labels, inf.ModelLoad)
 		writeHistogram(w, "lmstudio_generation_seconds", labels, inf.Generation)
 	}
 }
@@ -105,7 +103,6 @@ func inferenceMetricHeaders(w io.Writer) {
 	metricHeader(w, "lmstudio_requests_total", "Completed model prediction events observed from LM Studio.", "counter")
 	metricHeader(w, "lmstudio_input_tokens_total", "Input tokens observed in completed predictions.", "counter")
 	metricHeader(w, "lmstudio_output_tokens_total", "Output tokens observed in completed predictions.", "counter")
-	metricHeader(w, "lmstudio_reasoning_tokens_total", "Reasoning output tokens observed in completed predictions when reported.", "counter")
 	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens observed when reported.", "counter")
 	metricHeader(w, "lmstudio_input_tokens_last", "Input tokens in the most recently completed prediction that reported an input token count.", "gauge")
 	metricHeader(w, "lmstudio_output_tokens_last", "Output tokens in the most recently completed prediction that reported an output token count.", "gauge")
@@ -114,7 +111,6 @@ func inferenceMetricHeaders(w io.Writer) {
 	metricHeader(w, "lmstudio_tokens_per_second_last", "Token generation speed for the most recently completed prediction.", "gauge")
 	metricHeader(w, "lmstudio_tokens_per_second", "Distribution of token generation speed for completed predictions.", "histogram")
 	metricHeader(w, "lmstudio_time_to_first_token_seconds", "Distribution of time to first token for completed predictions.", "histogram")
-	metricHeader(w, "lmstudio_model_load_seconds", "Distribution of per-request model load time when a load occurred and LM Studio reported it.", "histogram")
 	metricHeader(w, "lmstudio_generation_seconds", "Distribution of total generation duration when reported by LM Studio.", "histogram")
 }
 

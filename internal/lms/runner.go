@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// runnerWaitDelay bounds how long run waits for lms's output pipes after the
+// timeout kills it. Without it, a descendant that inherited stdout keeps the
+// pipe open and Run blocks past the timeout, stalling the poll loop.
+const runnerWaitDelay = time.Second
+
 type Runner struct {
 	Path    string
 	Timeout time.Duration
@@ -26,6 +31,7 @@ func (r Runner) run(ctx context.Context, args ...string) ([]byte, error) {
 	// prints into its logs. The exit status is enough to alert on; run the
 	// same lms command by hand to see its message.
 	cmd.Stderr = nil
+	cmd.WaitDelay = runnerWaitDelay
 	name := "lms " + strings.Join(args, " ")
 	if err := cmd.Run(); err != nil {
 		if cmdCtx.Err() != nil {

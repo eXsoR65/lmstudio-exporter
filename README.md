@@ -231,6 +231,33 @@ sum by (model) (rate(lmstudio_requests_total{stop_reason="maxPredictedTokensReac
   / sum by (model) (rate(lmstudio_requests_total[1h]))
 ```
 
+## Grafana
+
+[`examples/grafana-dashboard.json`](examples/grafana-dashboard.json) is a
+dashboard for Grafana 10 or later. Import it from **Dashboards → New →
+Import**, or provision it from a file. It has these rows:
+
+- **Overview**: daemon, poll and log-stream status, loaded and generating
+  models, queue, and requests and output tokens in the selected range.
+- **Activity**: which models are generating over time, requests by stop
+  reason, and queue depth.
+- **Throughput**: token volume, generation speed (p50 and p10), stop-reason
+  share, requests per model, and draft acceptance.
+- **Latency**: time to first token and total generation time (p50 and
+  p95), and heatmaps of TTFT and generation speed.
+- **Prompts and context**: prompt size, context utilization, and a table
+  of loaded models.
+- **Exporter health**: status history, poll age, version, parse errors
+  and log-stream events.
+
+The `datasource`, `job`, `instance` and `model` variables at the top choose
+the Prometheus data source and filter every panel. The `model` list includes
+loaded models and models that only have inference counters in range. An
+annotation marks each llmster PID change, which is a daemon restart.
+
+With `--lms.disable-log-stream`, the Log stream tile shows **Disabled** and
+the inference panels stay empty, which is expected.
+
 ## macOS launchd
 
 The exporter needs the local `lms` CLI and the user's LM Studio daemon, so

@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
   KV-cache pressure approximation.
 - launchd plist with absolute paths, log files and shutdown grace; README
   install and uninstall steps.
+- Grafana dashboard, `examples/grafana-dashboard.json`.
 
 ### Removed
 

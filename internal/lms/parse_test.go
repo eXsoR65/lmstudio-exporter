@@ -140,3 +140,18 @@ func TestParsePredictionStatsNested(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", got)
 	}
 }
+
+// The identifier field must win over modelKey, otherwise a second instance
+// ("x:2") collapses into the first and its series flips between polls.
+func TestParseModelsPrefersIdentifierOverModelKey(t *testing.T) {
+	input := `[{"modelKey":"a/model","identifier":"a/model:2","type":"llm"}]`
+	for i := 0; i < 50; i++ {
+		models, err := ParseModels([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if models[0].Identifier != "a/model:2" {
+			t.Fatalf("identifier = %q, want a/model:2", models[0].Identifier)
+		}
+	}
+}

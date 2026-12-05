@@ -24,3 +24,31 @@ func TestRejectTooFastPoll(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+// Binding to one interface (the LAN address Prometheus scrapes) instead of
+// all of them is the reason --web.listen-address exists.
+func TestListenAddressFlag(t *testing.T) {
+	var out bytes.Buffer
+	cfg, err := Parse([]string{"--web.listen-address=192.168.1.20:9103"}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ListenAddress != "192.168.1.20:9103" {
+		t.Fatalf("ListenAddress = %q", cfg.ListenAddress)
+	}
+}
+
+func TestRejectInvalidValues(t *testing.T) {
+	for _, args := range [][]string{
+		{"--web.telemetry-path=metrics"},
+		{"--lms.command-timeout=0s"},
+		{"--log.level=verbose"},
+		{"--log.format=xml"},
+		{"extra-positional"},
+	} {
+		var out bytes.Buffer
+		if _, err := Parse(args, &out); err == nil {
+			t.Errorf("Parse(%v) = nil error, want error", args)
+		}
+	}
+}

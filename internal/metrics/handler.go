@@ -68,7 +68,9 @@ func writeMetrics(w io.Writer, s Snapshot) {
 		fmt.Fprintf(w, "lmstudio_requests_total{%s} %d\n", labels, inf.RequestsTotal)
 		fmt.Fprintf(w, "lmstudio_input_tokens_total{%s} %s\n", labels, float(inf.InputTokensTotal))
 		fmt.Fprintf(w, "lmstudio_output_tokens_total{%s} %s\n", labels, float(inf.OutputTokensTotal))
-		fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
+		if inf.HasDraftTokens {
+			fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
+		}
 		if inf.HasLastInputTokens {
 			fmt.Fprintf(w, "lmstudio_input_tokens_last{%s} %s\n", labels, float(inf.LastInputTokens))
 		}
@@ -103,7 +105,7 @@ func inferenceMetricHeaders(w io.Writer) {
 	metricHeader(w, "lmstudio_requests_total", "Completed model prediction events observed from LM Studio.", "counter")
 	metricHeader(w, "lmstudio_input_tokens_total", "Input tokens observed in completed predictions.", "counter")
 	metricHeader(w, "lmstudio_output_tokens_total", "Output tokens observed in completed predictions.", "counter")
-	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens observed when reported.", "counter")
+	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens. Absent until LM Studio reports the field (only with a draft model loaded).", "counter")
 	metricHeader(w, "lmstudio_input_tokens_last", "Input tokens in the most recently completed prediction that reported an input token count.", "gauge")
 	metricHeader(w, "lmstudio_output_tokens_last", "Output tokens in the most recently completed prediction that reported an output token count.", "gauge")
 	metricHeader(w, "lmstudio_context_tokens_last", "Input plus output tokens for the most recently completed prediction with input-token data and a known model context length.", "gauge")

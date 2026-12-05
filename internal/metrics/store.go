@@ -19,10 +19,14 @@ type ModelState struct {
 }
 
 type InferenceState struct {
-	RequestsTotal               uint64
-	InputTokensTotal            float64
-	OutputTokensTotal           float64
+	RequestsTotal     uint64
+	InputTokensTotal  float64
+	OutputTokensTotal float64
+	// DraftTokensTotal is exported only once HasDraftTokens is set: LM Studio
+	// reports acceptedDraftTokensCount only with a draft model loaded, and a
+	// constant 0 would read as "speculative decoding accepts nothing".
 	DraftTokensTotal            float64
+	HasDraftTokens              bool
 	LastInputTokens             float64
 	HasLastInputTokens          bool
 	LastOutputTokens            float64
@@ -166,6 +170,7 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	}
 	if stats.HasDraftTokens {
 		state.DraftTokensTotal += stats.AcceptedDraftTokens
+		state.HasDraftTokens = true
 	}
 	if stats.HasTokensPerSecond {
 		state.LastTokensPerSecond = stats.TokensPerSecond
@@ -212,6 +217,7 @@ type InferenceSnapshot struct {
 	InputTokensTotal            float64
 	OutputTokensTotal           float64
 	DraftTokensTotal            float64
+	HasDraftTokens              bool
 	LastInputTokens             float64
 	HasLastInputTokens          bool
 	LastOutputTokens            float64
@@ -253,6 +259,7 @@ func (s *Store) Snapshot() Snapshot {
 			InputTokensTotal:            inf.InputTokensTotal,
 			OutputTokensTotal:           inf.OutputTokensTotal,
 			DraftTokensTotal:            inf.DraftTokensTotal,
+			HasDraftTokens:              inf.HasDraftTokens,
 			LastInputTokens:             inf.LastInputTokens,
 			HasLastInputTokens:          inf.HasLastInputTokens,
 			LastOutputTokens:            inf.LastOutputTokens,

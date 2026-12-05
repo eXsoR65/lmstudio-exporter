@@ -46,3 +46,50 @@ func TestMetricsOutput(t *testing.T) {
 		}
 	}
 }
+
+func render(s *Store) string {
+	var buf bytes.Buffer
+	writeMetrics(&buf, s.Snapshot())
+	return buf.String()
+}
+
+func mustContain(t *testing.T, out string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in metrics:\n%s", want, out)
+		}
+	}
+}
+
+func mustNotContain(t *testing.T, out string, unwanted ...string) {
+	t.Helper()
+	for _, u := range unwanted {
+		if strings.Contains(out, u) {
+			t.Fatalf("unexpected %q in metrics:\n%s", u, out)
+		}
+	}
+}
+
+// realStats matches the toolCalls line captured on 2026-12-05.
+var realStats = lms.PredictionStats{
+	Model:       "qwen/test",
+	InputTokens: 24243, HasInputTokens: true,
+	OutputTokens: 252, HasOutputTokens: true,
+	TokensPerSecond: 61.42, HasTokensPerSecond: true,
+	TimeToFirstToken: 11.85, HasTTFT: true,
+	GenerationTime: 15.94, HasGenerationTime: true,
+}
+
+// LM Studio reports acceptedDraftTokensCount only with a draft model loaded.
+// Until then the series must be absent, not 0.
+func TestDraftTokensAbsentUntilReported(t *testing.T) {
+	store := NewStore("", "", "")
+	store.ObservePrediction(realStats)
+	mustNotContain(t, render(store), "lmstudio_accepted_draft_tokens_total{")
+
+	withDraft := realStats
+	withDraft.AcceptedDraftTokens, withDraft.HasDraftTokens = 40, true
+	store.ObservePrediction(withDraft)
+	mustContain(t, render(store), `lmstudio_accepted_draft_tokens_total{model="qwen/test"} 40`)
+}

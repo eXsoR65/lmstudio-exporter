@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,7 +40,15 @@ func main() {
 	store.SetLogStreamEnabled(!cfg.DisableLogStream)
 	runner := lms.Runner{Path: cfg.LMSPath, Timeout: cfg.CommandTimeout}
 
-	go pollLoop(ctx, logger, runner, store, cfg.PollInterval)
+	// Background work is tracked so shutdown can wait for it: the log
+	// streamer reaps its lms child only on its way out, and returning from
+	// main before that would orphan the child under launchd.
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		pollLoop(ctx, logger, runner, store, cfg.PollInterval)
+	}()
 	if !cfg.DisableLogStream {
 		streamer := lms.LogStreamer{
 			Path:   cfg.LMSPath,
@@ -51,7 +60,11 @@ func main() {
 				OnEvent:      store.IncLogEvent,
 			},
 		}
-		go streamer.Run(ctx)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			streamer.Run(ctx)
+		}()
 	}
 
 	mux := http.NewServeMux()
@@ -112,6 +125,20 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown failed", "error", err)
+	}
+
+	// ctx is done here, so the workers are already stopping. The bound keeps
+	// a wedged child from holding up launchd's stop; the streamer's own
+	// WaitDelay (2s) normally finishes well inside it.
+	workersDone := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-time.After(5 * time.Second):
+		logger.Warn("background workers did not stop in time")
 	}
 }
 

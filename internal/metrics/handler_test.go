@@ -41,6 +41,8 @@ func TestMetricsOutput(t *testing.T) {
 		`lmstudio_context_utilization_ratio_last{model="qwen/test"} 0.12`,
 		`lmstudio_tokens_per_second_last{model="qwen/test"} 25`,
 		`lmstudio_time_to_first_token_seconds_count{model="qwen/test"} 1`,
+		`lmstudio_time_to_first_token_seconds_bucket{model="qwen/test",le="0.05"} 0`,
+		`lmstudio_time_to_first_token_seconds_bucket{model="qwen/test",le="120"} 1`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in metrics:\n%s", want, out)

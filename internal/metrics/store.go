@@ -8,6 +8,20 @@ import (
 	"github.com/eXsoR65/lmstudio-exporter/internal/lms"
 )
 
+// Histogram buckets sized for local LLMs on Apple Silicon. Changing a bucket
+// set changes every *_bucket series, so dashboards' histogram_quantile
+// windows straddling the change are briefly wrong.
+var (
+	// Small models on M-series reach 100-150 tok/s; large dense ones fall to
+	// single digits.
+	tpsBuckets = []float64{2.5, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 150, 200}
+	// TTFT includes prompt processing: 11.9s was observed for a 24K-token
+	// prompt, so the range must reach minutes for 100K+ prompts.
+	ttftBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120}
+	// Total request time, from a one-line reply to a long agentic turn.
+	generationBuckets = []float64{0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600}
+)
+
 // ModelKey identifies a loaded model. Remote is part of the key because LM
 // Link can list a remote model with the same identifier as a local one;
 // keying by identifier alone would merge them, and two series with the same
@@ -157,9 +171,9 @@ func (s *Store) ObservePrediction(stats lms.PredictionStats) {
 	if state == nil {
 		state = &InferenceState{
 			RequestsByStopReason: make(map[string]uint64),
-			TPS:                  newHistogram([]float64{1, 2, 5, 10, 20, 30, 40, 60, 100, 200}),
-			TTFT:                 newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60}),
-			Generation:           newHistogram([]float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600}),
+			TPS:                  newHistogram(tpsBuckets),
+			TTFT:                 newHistogram(ttftBuckets),
+			Generation:           newHistogram(generationBuckets),
 		}
 		s.Inference[stats.Model] = state
 	}

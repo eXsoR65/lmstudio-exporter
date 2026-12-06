@@ -127,6 +127,29 @@ func TestLoadedLLMExportsInferenceSeriesAtZero(t *testing.T) {
 	)
 }
 
+func TestLLMTypeCaseExportsInferenceSeriesAtZero(t *testing.T) {
+	for _, modelType := range []string{"LLM", "LlM"} {
+		t.Run(modelType, func(t *testing.T) {
+			models, err := lms.ParseModels([]byte(fmt.Sprintf(`[{"identifier":"qwen/test","type":%q}]`, modelType)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := NewStore("", "", "")
+			store.SetLogStreamEnabled(true)
+			store.SetPoll(lms.DaemonStatus{Running: true}, models, true)
+			out := render(store)
+			mustContain(t, out,
+				fmt.Sprintf(`lmstudio_model_loaded{model="qwen/test",type=%q,remote="false"} 1`, modelType),
+				`lmstudio_requests_total{model="qwen/test",stop_reason="eosFound"} 0`,
+				`lmstudio_input_tokens_total{model="qwen/test"} 0`,
+				`lmstudio_output_tokens_total{model="qwen/test"} 0`,
+				`lmstudio_tokens_per_second_count{model="qwen/test"} 0`,
+			)
+			assertValidExposition(t, out)
+		})
+	}
+}
+
 func TestDisabledLogStreamOmitsInferenceSeries(t *testing.T) {
 	store := NewStore("", "", "")
 	store.SetLogStreamEnabled(false)

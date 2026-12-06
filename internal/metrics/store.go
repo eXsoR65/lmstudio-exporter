@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,7 +144,7 @@ func (s *Store) SetPoll(status lms.DaemonStatus, models []lms.Model, success boo
 		// its first prediction (see knownStopReasons). Only local LLMs: the
 		// log stream reports this machine's predictions, so an embedding or
 		// LM Link model would get series that never move.
-		if s.LogStreamEnabled && m.Type == "llm" && !m.Remote {
+		if s.LogStreamEnabled && strings.EqualFold(m.Type, "llm") && !m.Remote {
 			s.inferenceFor(m.Identifier)
 		}
 		newModels[ModelKey{Identifier: m.Identifier, Remote: m.Remote}] = ModelState{

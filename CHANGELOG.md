@@ -35,6 +35,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Model polling initializes inference series at 0 for uppercase and mixed-case
+  LLM types while preserving the reported `type` label.
 - Model polling no longer creates zero-valued inference series when
   `--lms.disable-log-stream` is set; state metrics remain available.
 - `lms` stderr is no longer copied into error messages and logs.

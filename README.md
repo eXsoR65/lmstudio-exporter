@@ -161,8 +161,8 @@ stay monotonic. They start from zero when the exporter restarts, which
 `rate()` and `increase()` handle as a counter reset.
 
 With log-stream collection enabled, when `lms ps` first reports a local
-model of type `llm`, its inference counters and histograms appear at 0,
-with `lmstudio_requests_total` at 0 for `eosFound`,
+model of type `llm` (case-insensitive), its inference counters and histograms
+appear at 0, with `lmstudio_requests_total` at 0 for `eosFound`,
 `maxPredictedTokensReached`, `toolCalls` and
 `userStopped`. This matters because Prometheus counts an increase only
 between two samples: a series first scraped at 1 would lose that request

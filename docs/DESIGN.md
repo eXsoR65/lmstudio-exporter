@@ -57,6 +57,8 @@ which keeps scrape latency independent of LM Studio CLI latency.
   created at 0 when `lms ps` first lists the model, with
   `lmstudio_requests_total` at 0 for the known stop reasons, and histograms
   are exported before their first observation.
+  LLM types are matched case-insensitively; model state labels retain the
+  reported type.
   Prometheus counts an increase only between two samples, so a series first
   scraped at 1 loses that request from `rate()`. Live, on a lightly used
   model, that hid 5 of 7 requests. Embedding and LM Link models are left

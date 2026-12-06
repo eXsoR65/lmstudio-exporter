@@ -1,0 +1,12 @@
+{
+  // Table rows and code lines cannot be wrapped without breaking them;
+  // prose still wraps at 80.
+  "MD013": {
+    "tables": false,
+    "code_blocks": false
+  },
+  // CHANGELOG.md repeats "Added"/"Fixed" under each release, by design.
+  "MD024": {
+    "siblings_only": true
+  }
+}

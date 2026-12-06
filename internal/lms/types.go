@@ -14,24 +14,29 @@ type Model struct {
 	Parallel      float64
 	SizeBytes     float64
 	Architecture  string
+	// Remote is true for models served by another machine through LM Link.
+	// lms ps lists them alongside local models; they carry a non-null
+	// deviceIdentifier.
+	Remote bool
 }
 
+// PredictionStats holds the numeric fields of one completed prediction. It
+// deliberately has no field for prompt or reply text.
 type PredictionStats struct {
-	Model               string
+	Model string
+	// StopReason is LM Studio's stopReason, reduced to a label-safe token by
+	// sanitizeStopReason ("unknown" when absent, "other" when unusable).
+	StopReason          string
 	InputTokens         float64
 	OutputTokens        float64
-	ReasoningTokens     float64
 	AcceptedDraftTokens float64
 	TokensPerSecond     float64
 	TimeToFirstToken    float64
-	ModelLoadTime       float64
 	GenerationTime      float64
 	HasInputTokens      bool
 	HasOutputTokens     bool
-	HasReasoningTokens  bool
 	HasDraftTokens      bool
 	HasTokensPerSecond  bool
 	HasTTFT             bool
-	HasModelLoadTime    bool
 	HasGenerationTime   bool
 }

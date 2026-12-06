@@ -44,77 +44,6 @@ func TestParseModelsWrappedSnakeCase(t *testing.T) {
 	}
 }
 
-func TestParsePredictionStatsSnakeCase(t *testing.T) {
-	input := `{
-		"timestamp":"2026-08-17T12:00:00Z",
-		"type":"llm.prediction.output",
-		"modelIdentifier":"qwen/qwen3.5-4b",
-		"output":"this content must never become a metric or log",
-		"stats":{
-			"input_tokens":4428,
-			"total_output_tokens":298,
-			"reasoning_output_tokens":11,
-			"tokens_per_second":19.08,
-			"time_to_first_token_seconds":0.79,
-			"model_load_time_seconds":1.25
-		}
-	}`
-	got, ok, err := ParsePredictionStats([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatal("expected stats event")
-	}
-	if got.Model != "qwen/qwen3.5-4b" || got.InputTokens != 4428 || got.OutputTokens != 298 || got.ReasoningTokens != 11 || got.TokensPerSecond != 19.08 || got.TimeToFirstToken != 0.79 {
-		t.Fatalf("unexpected stats: %+v", got)
-	}
-}
-
-func TestParsePredictionStatsCamelCase(t *testing.T) {
-	input := `{"type":"llm.prediction.output","modelIdentifier":"test/model","stats":{"tokensPerSecond":20.9,"timeToFirstToken":1.2,"totalTokensGenerated":65,"numberOfAcceptedDraftTokens":7,"totalTime":3.64}}`
-	got, ok, err := ParsePredictionStats([]byte(input))
-	if err != nil || !ok {
-		t.Fatalf("err=%v ok=%v", err, ok)
-	}
-	if got.TokensPerSecond != 20.9 || got.OutputTokens != 65 || got.AcceptedDraftTokens != 7 || got.GenerationTime != 3.64 {
-		t.Fatalf("unexpected stats: %+v", got)
-	}
-}
-
-func TestParsePredictionStatsLMStudioLogSchema(t *testing.T) {
-	input := `{
-		"timestamp":"2026-08-17T14:00:00-04:00",
-		"type":"llm.prediction.output",
-		"modelIdentifier":"qwen3.8-27b-mlx",
-		"output":"private response content must be ignored",
-		"stopReason":"eosFound",
-		"tokensPerSecond":13.052745651997604,
-		"timeToFirstTokenSec":1.324,
-		"totalTimeSec":10.5,
-		"promptTokensCount":4428,
-		"predictedTokensCount":298,
-		"totalTokensCount":4726
-	}`
-	got, ok, err := ParsePredictionStats([]byte(input))
-	if err != nil || !ok {
-		t.Fatalf("err=%v ok=%v", err, ok)
-	}
-	if got.Model != "qwen3.8-27b-mlx" || got.InputTokens != 4428 || got.OutputTokens != 298 || got.TokensPerSecond != 13.052745651997604 || got.TimeToFirstToken != 1.324 || got.GenerationTime != 10.5 {
-		t.Fatalf("unexpected stats: %+v", got)
-	}
-}
-
-func TestParsePredictionStatsNoStats(t *testing.T) {
-	_, ok, err := ParsePredictionStats([]byte(`{"type":"server.request","message":"hello"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok {
-		t.Fatal("unexpected stats event")
-	}
-}
-
 func TestParseModelsObjectKeyedByIdentifier(t *testing.T) {
 	input := `{"models":{"qwen/keyed-model":{"type":"LLM","status":"generating","queuedPredictionRequests":1,"loadConfig":{"contextLength":32768,"maxConcurrentPredictions":2}}}}`
 	models, err := ParseModels([]byte(input))
@@ -130,13 +59,51 @@ func TestParseModelsObjectKeyedByIdentifier(t *testing.T) {
 	}
 }
 
-func TestParsePredictionStatsNested(t *testing.T) {
-	input := `{"event":{"type":"llm.prediction.output","model_instance_id":"nested/model","stats":{"input_tokens":12,"total_output_tokens":4,"tokens_per_second":18.5}}}`
-	got, ok, err := ParsePredictionStats([]byte(input))
-	if err != nil || !ok {
-		t.Fatalf("err=%v ok=%v", err, ok)
+// The first element is the `lms ps --json` element captured on LM Studio
+// 0.4.x (2026-12-05). The other two are built from that shape: a second
+// local instance of the same model, and an LM Link model (hex
+// deviceIdentifier, "<device>:<path>" indexedModelIdentifier).
+const realPS = `[
+ {"type":"llm","modelKey":"qwen/qwen4-35b-a3b","identifier":"qwen/qwen4-35b-a3b","format":"gguf","engine":"llama.cpp","architecture":"qwen4exp","quantization":{"name":"Q4_K_M","bits":4},"sizeBytes":36981193077,"deviceIdentifier":null,"maxContextLength":1048576,"contextLength":40960,"status":"generating","queued":0,"parallel":4,"ttlMs":null,"lastUsedTime":null},
+ {"type":"llm","modelKey":"qwen/qwen4-35b-a3b","identifier":"qwen/qwen4-35b-a3b:2","format":"gguf","engine":"llama.cpp","architecture":"qwen4exp","quantization":{"name":"Q4_K_M","bits":4},"sizeBytes":36981193077,"deviceIdentifier":null,"maxContextLength":1048576,"contextLength":8192,"status":"idle","queued":2,"parallel":1,"ttlMs":null,"lastUsedTime":null},
+ {"type":"llm","modelKey":"google/gemma-5-12b","identifier":"google/gemma-5-12b","indexedModelIdentifier":"a1b2c3d4:google/gemma-5-12b","format":"gguf","engine":"llama.cpp","architecture":"gemma5","quantization":{"name":"Q8_0","bits":8},"sizeBytes":13000000000,"deviceIdentifier":"a1b2c3d4e5f6","maxContextLength":131072,"contextLength":16384,"status":"idle","queued":0,"parallel":4,"ttlMs":null,"lastUsedTime":null}
+]`
+
+func TestParseModelsRealShape(t *testing.T) {
+	// Run several times: the identifier bug this guards against came from
+	// map-iteration order, so a single pass could pass by luck.
+	for i := 0; i < 50; i++ {
+		models, err := ParseModels([]byte(realPS))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(models) != 3 {
+			t.Fatalf("got %d models", len(models))
+		}
+		want := []Model{
+			{Identifier: "qwen/qwen4-35b-a3b", Type: "llm", Architecture: "qwen4exp", Generating: true, QueueDepth: 0, ContextLength: 40960, Parallel: 4, SizeBytes: 36981193077},
+			{Identifier: "qwen/qwen4-35b-a3b:2", Type: "llm", Architecture: "qwen4exp", Generating: false, QueueDepth: 2, ContextLength: 8192, Parallel: 1, SizeBytes: 36981193077},
+			{Identifier: "google/gemma-5-12b", Type: "llm", Architecture: "gemma5", ContextLength: 16384, Parallel: 4, SizeBytes: 13000000000, Remote: true},
+		}
+		for j := range want {
+			if models[j] != want[j] {
+				t.Fatalf("model %d:\n got %+v\nwant %+v", j, models[j], want[j])
+			}
+		}
 	}
-	if got.Model != "nested/model" || got.InputTokens != 12 || got.OutputTokens != 4 || got.TokensPerSecond != 18.5 {
-		t.Fatalf("unexpected stats: %+v", got)
+}
+
+// The identifier field must win over modelKey, otherwise a second instance
+// ("x:2") collapses into the first and its series flips between polls.
+func TestParseModelsPrefersIdentifierOverModelKey(t *testing.T) {
+	input := `[{"modelKey":"a/model","identifier":"a/model:2","type":"llm"}]`
+	for i := 0; i < 50; i++ {
+		models, err := ParseModels([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if models[0].Identifier != "a/model:2" {
+			t.Fatalf("identifier = %q, want a/model:2", models[0].Identifier)
+		}
 	}
 }

@@ -65,6 +65,13 @@ func ParseModels(data []byte) ([]Model, error) {
 		if model.Type == "" {
 			model.Type = "unknown"
 		}
+		// LM Link models carry the serving device's hex id; local models
+		// carry null.
+		if dev, ok := lookup(m, "deviceIdentifier", "device_identifier"); ok {
+			if s, ok := dev.(string); ok && s != "" {
+				model.Remote = true
+			}
+		}
 		if v, ok := lookupRecursive(m, "isGenerating", "is_generating", "generating", "generationStatus", "generation_status", "status"); ok {
 			model.Generating, _ = asBool(v)
 		}
@@ -152,64 +159,4 @@ func cloneMap(src map[string]any) map[string]any {
 		dst[k] = v
 	}
 	return dst
-}
-
-func ParsePredictionStats(data []byte) (PredictionStats, bool, error) {
-	v, err := decodeObject(data)
-	if err != nil {
-		return PredictionStats{}, false, fmt.Errorf("decode log event: %w", err)
-	}
-	root, ok := v.(map[string]any)
-	if !ok {
-		return PredictionStats{}, false, nil
-	}
-
-	statsMap := root
-	if rawStats, ok := lookupRecursive(root, "stats", "predictionStats", "prediction_stats", "metrics"); ok {
-		if m, ok := rawStats.(map[string]any); ok {
-			statsMap = m
-		}
-	}
-
-	stats := PredictionStats{}
-	if value, ok := lookup(root, "modelIdentifier", "model_identifier", "modelInstanceId", "model_instance_id", "model", "identifier"); ok {
-		stats.Model, _ = asString(value)
-	}
-	if stats.Model == "" {
-		if value, ok := lookupRecursive(v, "modelIdentifier", "model_identifier", "modelInstanceId", "model_instance_id"); ok {
-			stats.Model, _ = asString(value)
-		}
-	}
-	if stats.Model == "" {
-		stats.Model = "unknown"
-	}
-
-	stats.InputTokens, stats.HasInputTokens = metricFloat(statsMap, root,
-		"input_tokens", "inputTokens", "prompt_tokens", "promptTokens", "promptTokenCount", "promptTokensCount", "prompt_token_count", "prompt_tokens_count")
-	stats.OutputTokens, stats.HasOutputTokens = metricFloat(statsMap, root,
-		"total_output_tokens", "totalOutputTokens", "output_tokens", "outputTokens", "totalTokensGenerated", "total_tokens_generated", "generatedTokens", "generated_tokens", "predictedTokensCount", "predicted_tokens_count")
-	stats.ReasoningTokens, stats.HasReasoningTokens = metricFloat(statsMap, root,
-		"reasoning_output_tokens", "reasoningOutputTokens", "reasoning_tokens", "reasoningTokens", "reasoningTokensCount", "reasoning_tokens_count")
-	stats.AcceptedDraftTokens, stats.HasDraftTokens = metricFloat(statsMap, root,
-		"accepted_draft_tokens", "acceptedDraftTokens", "acceptedDraftTokensCount", "accepted_draft_tokens_count", "numberOfAcceptedDraftTokens", "numAcceptedDraftTokens")
-	stats.TokensPerSecond, stats.HasTokensPerSecond = metricFloat(statsMap, root,
-		"tokens_per_second", "tokensPerSecond", "tokensPerSec", "tokens_per_sec")
-	stats.TimeToFirstToken, stats.HasTTFT = metricFloat(statsMap, root,
-		"time_to_first_token_seconds", "timeToFirstTokenSeconds", "timeToFirstTokenSec", "time_to_first_token_sec", "timeToFirstToken", "time_to_first_token", "ttftSeconds", "ttft_seconds")
-	stats.ModelLoadTime, stats.HasModelLoadTime = metricFloat(statsMap, root,
-		"model_load_time_seconds", "modelLoadTimeSeconds", "modelLoadTime", "model_load_time")
-	stats.GenerationTime, stats.HasGenerationTime = metricFloat(statsMap, root,
-		"generation_time_seconds", "generationTimeSeconds", "total_time_seconds", "totalTimeSeconds", "totalTimeSec", "total_time_sec", "totalTime", "total_time")
-
-	hasAny := stats.HasInputTokens || stats.HasOutputTokens || stats.HasReasoningTokens ||
-		stats.HasDraftTokens || stats.HasTokensPerSecond || stats.HasTTFT ||
-		stats.HasModelLoadTime || stats.HasGenerationTime
-	return stats, hasAny, nil
-}
-
-func metricFloat(primary, fallback map[string]any, aliases ...string) (float64, bool) {
-	if f, ok := firstFloatRecursive(primary, aliases...); ok {
-		return f, true
-	}
-	return firstFloatRecursive(fallback, aliases...)
 }

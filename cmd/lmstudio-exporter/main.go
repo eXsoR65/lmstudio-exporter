@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +27,11 @@ var (
 func main() {
 	cfg, err := config.Parse(os.Args[1:], os.Stderr)
 	if err != nil {
+		// flag already printed its own errors (and -h usage); validation
+		// errors were silent before, which left launchd logs empty.
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "lmstudio-exporter:", err)
+		}
 		os.Exit(2)
 	}
 	if cfg.ShowVersion {
@@ -39,7 +47,15 @@ func main() {
 	store.SetLogStreamEnabled(!cfg.DisableLogStream)
 	runner := lms.Runner{Path: cfg.LMSPath, Timeout: cfg.CommandTimeout}
 
-	go pollLoop(ctx, logger, runner, store, cfg.PollInterval)
+	// Background work is tracked so shutdown can wait for it: the log
+	// streamer reaps its lms child only on its way out, and returning from
+	// main before that would orphan the child under launchd.
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		pollLoop(ctx, logger, runner, store, cfg.PollInterval)
+	}()
 	if !cfg.DisableLogStream {
 		streamer := lms.LogStreamer{
 			Path:   cfg.LMSPath,
@@ -51,38 +67,16 @@ func main() {
 				OnEvent:      store.IncLogEvent,
 			},
 		}
-		go streamer.Run(ctx)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			streamer.Run(ctx)
+		}()
 	}
-
-	mux := http.NewServeMux()
-	mux.Handle(cfg.TelemetryPath, metrics.Handler{Store: store})
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		if !store.Ready() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte("lmstudio unavailable\n"))
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ready\n"))
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "<html><body><h1>LM Studio Exporter</h1><p><a href=%q>Metrics</a></p></body></html>\n", cfg.TelemetryPath)
-	})
 
 	server := &http.Server{
 		Addr:              cfg.ListenAddress,
-		Handler:           mux,
+		Handler:           newMux(cfg.TelemetryPath, store),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -113,6 +107,44 @@ func main() {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown failed", "error", err)
 	}
+
+	// ctx is done here, so the workers are already stopping. The bound keeps
+	// a wedged child from holding up launchd's stop; the streamer's own
+	// WaitDelay (2s) normally finishes well inside it.
+	workersDone := make(chan struct{})
+	go func() {
+		workers.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-time.After(5 * time.Second):
+		logger.Warn("background workers did not stop in time")
+	}
+}
+
+// newMux serves exactly the telemetry path, /healthz and /readyz. There is
+// no "/" landing page or any other route: the listener may face the LAN, so
+// everything else is the mux's 404.
+func newMux(telemetryPath string, store *metrics.Store) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle(telemetryPath, metrics.Handler{Store: store})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if !store.Ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("lmstudio unavailable\n"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ready\n"))
+	})
+	return mux
 }
 
 func pollLoop(ctx context.Context, logger *slog.Logger, runner lms.Runner, store *metrics.Store, interval time.Duration) {

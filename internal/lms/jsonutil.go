@@ -29,14 +29,18 @@ func normalizedKey(s string) string {
 	return b.String()
 }
 
+// lookup returns the value of the first alias, in the caller's order, that
+// the object carries. Order matters: lms ps reports both "identifier" and
+// "modelKey". They differ for a second instance of a model ("qwen/x:2" vs
+// "qwen/x"), and matching in map-iteration order made the model label flip
+// between polls and collapsed two instances into one series.
 func lookup(m map[string]any, aliases ...string) (any, bool) {
-	wanted := make(map[string]struct{}, len(aliases))
 	for _, alias := range aliases {
-		wanted[normalizedKey(alias)] = struct{}{}
-	}
-	for k, v := range m {
-		if _, ok := wanted[normalizedKey(k)]; ok {
-			return v, true
+		want := normalizedKey(alias)
+		for k, v := range m {
+			if normalizedKey(k) == want {
+				return v, true
+			}
 		}
 	}
 	return nil, false

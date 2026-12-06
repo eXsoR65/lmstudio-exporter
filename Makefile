@@ -14,7 +14,7 @@ build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/lmstudio-exporter
 
 test:
-	go test ./...
+	go test -race ./...
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -type f)

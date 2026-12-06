@@ -5,19 +5,32 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/eXsoR65/lmstudio-exporter/internal/lms"
 )
 
 type Handler struct {
 	Store *Store
 }
 
-func (h Handler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Read-only endpoint: refuse anything that could be mistaken for a write.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	writeMetrics(w, h.Store.Snapshot())
 }
+
+// parseErrorReasons are always exported, at 0 until seen, so that
+// increase() in an alert sees the first error instead of a new series.
+var parseErrorReasons = []string{lms.ParseErrorMalformed, lms.ParseErrorMissingStats, lms.ParseErrorTooLong}
 
 func writeMetrics(w io.Writer, s Snapshot) {
 	metricHeader(w, "lmstudio_exporter_build_info", "A metric with a constant '1' value labeled by exporter build information.", "gauge")
@@ -33,19 +46,21 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	fmt.Fprintf(w, "lmstudio_exporter_last_poll_timestamp_seconds %s\n", float(s.LastPollUnix))
 	metricHeader(w, "lmstudio_exporter_log_stream_enabled", "Whether inference-stat collection from lms log stream is enabled.", "gauge")
 	fmt.Fprintf(w, "lmstudio_exporter_log_stream_enabled %d\n", boolFloat(s.LogStreamEnabled))
-	metricHeader(w, "lmstudio_exporter_log_stream_up", "Whether the lms log stream subprocess is currently connected.", "gauge")
+	metricHeader(w, "lmstudio_exporter_log_stream_up", "Whether the lms log stream subprocess is currently running.", "gauge")
 	fmt.Fprintf(w, "lmstudio_exporter_log_stream_up %d\n", boolFloat(s.LogStreamUp))
-	metricHeader(w, "lmstudio_exporter_log_events_total", "Number of JSON log stream events observed by the exporter.", "counter")
+	metricHeader(w, "lmstudio_exporter_log_events_total", "Number of non-empty lines read from lms log stream.", "counter")
 	fmt.Fprintf(w, "lmstudio_exporter_log_events_total %d\n", s.LogEventsTotal)
-	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Number of LM Studio log stream events that could not be parsed.", "counter")
-	fmt.Fprintf(w, "lmstudio_exporter_log_parse_errors_total %d\n", s.LogParseErrors)
+	metricHeader(w, "lmstudio_exporter_log_parse_errors_total", "Log stream lines that yielded no stats, by reason: malformed (not valid JSON of the expected shape), missing_stats (prediction output without stats; schema drift), too_long (line over the size limit).", "counter")
+	for _, reason := range parseErrorReasons {
+		fmt.Fprintf(w, "lmstudio_exporter_log_parse_errors_total{reason=%s} %d\n", label(reason), s.LogParseErrors[reason])
+	}
 
-	metricHeader(w, "lmstudio_loaded_models", "Number of models currently reported as loaded by lms ps.", "gauge")
+	metricHeader(w, "lmstudio_loaded_models", "Number of models currently reported as loaded by lms ps, including LM Link remote models.", "gauge")
 	fmt.Fprintf(w, "lmstudio_loaded_models %d\n", len(s.Models))
 
 	modelMetricHeaders(w)
 	for _, model := range s.Models {
-		labels := fmt.Sprintf("model=%s,type=%s", label(model.Identifier), label(model.Type))
+		labels := fmt.Sprintf("model=%s,type=%s,remote=%s", label(model.Identifier), label(model.Type), label(strconv.FormatBool(model.Remote)))
 		fmt.Fprintf(w, "lmstudio_model_loaded{%s} 1\n", labels)
 		fmt.Fprintf(w, "lmstudio_model_generating{%s} %d\n", labels, boolFloat(model.Generating))
 		fmt.Fprintf(w, "lmstudio_model_queue_depth{%s} %s\n", labels, float(model.QueueDepth))
@@ -61,34 +76,22 @@ func writeMetrics(w io.Writer, s Snapshot) {
 	}
 
 	inferenceMetricHeaders(w)
-	models := sortedInferenceKeys(s.Inference)
-	for _, model := range models {
+	for _, model := range sortedKeys(s.Inference) {
 		inf := s.Inference[model]
 		labels := "model=" + label(model)
-		fmt.Fprintf(w, "lmstudio_requests_total{%s} %d\n", labels, inf.RequestsTotal)
+		for _, reason := range sortedKeys(inf.RequestsByStopReason) {
+			fmt.Fprintf(w, "lmstudio_requests_total{%s,stop_reason=%s} %d\n", labels, label(reason), inf.RequestsByStopReason[reason])
+		}
 		fmt.Fprintf(w, "lmstudio_input_tokens_total{%s} %s\n", labels, float(inf.InputTokensTotal))
 		fmt.Fprintf(w, "lmstudio_output_tokens_total{%s} %s\n", labels, float(inf.OutputTokensTotal))
-		fmt.Fprintf(w, "lmstudio_reasoning_tokens_total{%s} %s\n", labels, float(inf.ReasoningTokensTotal))
-		fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
-		if inf.HasLastInputTokens {
-			fmt.Fprintf(w, "lmstudio_input_tokens_last{%s} %s\n", labels, float(inf.LastInputTokens))
-		}
-		if inf.HasLastOutputTokens {
-			fmt.Fprintf(w, "lmstudio_output_tokens_last{%s} %s\n", labels, float(inf.LastOutputTokens))
-		}
-		if inf.HasLastContextTokens {
-			fmt.Fprintf(w, "lmstudio_context_tokens_last{%s} %s\n", labels, float(inf.LastContextTokens))
-		}
-		if inf.HasLastContextUtilization {
-			fmt.Fprintf(w, "lmstudio_context_utilization_ratio_last{%s} %s\n", labels, float(inf.LastContextUtilizationRatio))
-		}
-		if inf.HasLastTPS {
-			fmt.Fprintf(w, "lmstudio_tokens_per_second_last{%s} %s\n", labels, float(inf.LastTokensPerSecond))
+		if inf.HasDraftTokens {
+			fmt.Fprintf(w, "lmstudio_accepted_draft_tokens_total{%s} %s\n", labels, float(inf.DraftTokensTotal))
 		}
 		writeHistogram(w, "lmstudio_tokens_per_second", labels, inf.TPS)
 		writeHistogram(w, "lmstudio_time_to_first_token_seconds", labels, inf.TTFT)
-		writeHistogram(w, "lmstudio_model_load_seconds", labels, inf.ModelLoad)
 		writeHistogram(w, "lmstudio_generation_seconds", labels, inf.Generation)
+		writeHistogram(w, "lmstudio_prompt_tokens", labels, inf.PromptTokens)
+		writeHistogram(w, "lmstudio_context_utilization_ratio", labels, inf.ContextUtilization)
 	}
 }
 
@@ -102,20 +105,15 @@ func modelMetricHeaders(w io.Writer) {
 }
 
 func inferenceMetricHeaders(w io.Writer) {
-	metricHeader(w, "lmstudio_requests_total", "Completed model prediction events observed from LM Studio.", "counter")
-	metricHeader(w, "lmstudio_input_tokens_total", "Input tokens observed in completed predictions.", "counter")
-	metricHeader(w, "lmstudio_output_tokens_total", "Output tokens observed in completed predictions.", "counter")
-	metricHeader(w, "lmstudio_reasoning_tokens_total", "Reasoning output tokens observed in completed predictions when reported.", "counter")
-	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens observed when reported.", "counter")
-	metricHeader(w, "lmstudio_input_tokens_last", "Input tokens in the most recently completed prediction that reported an input token count.", "gauge")
-	metricHeader(w, "lmstudio_output_tokens_last", "Output tokens in the most recently completed prediction that reported an output token count.", "gauge")
-	metricHeader(w, "lmstudio_context_tokens_last", "Input plus output tokens for the most recently completed prediction with input-token data and a known model context length.", "gauge")
-	metricHeader(w, "lmstudio_context_utilization_ratio_last", "Context-pressure proxy for the most recently completed prediction: input plus output tokens divided by configured model context length.", "gauge")
-	metricHeader(w, "lmstudio_tokens_per_second_last", "Token generation speed for the most recently completed prediction.", "gauge")
+	metricHeader(w, "lmstudio_requests_total", "Completed predictions observed from LM Studio, by stop reason.", "counter")
+	metricHeader(w, "lmstudio_input_tokens_total", "Prompt tokens observed in completed predictions.", "counter")
+	metricHeader(w, "lmstudio_output_tokens_total", "Predicted tokens observed in completed predictions.", "counter")
+	metricHeader(w, "lmstudio_accepted_draft_tokens_total", "Accepted speculative-decoding draft tokens. Absent until LM Studio reports the field (only with a draft model loaded).", "counter")
 	metricHeader(w, "lmstudio_tokens_per_second", "Distribution of token generation speed for completed predictions.", "histogram")
-	metricHeader(w, "lmstudio_time_to_first_token_seconds", "Distribution of time to first token for completed predictions.", "histogram")
-	metricHeader(w, "lmstudio_model_load_seconds", "Distribution of per-request model load time when a load occurred and LM Studio reported it.", "histogram")
-	metricHeader(w, "lmstudio_generation_seconds", "Distribution of total generation duration when reported by LM Studio.", "histogram")
+	metricHeader(w, "lmstudio_time_to_first_token_seconds", "Distribution of time to first token, including prompt processing, for completed predictions.", "histogram")
+	metricHeader(w, "lmstudio_generation_seconds", "Distribution of total prediction time, including prompt processing.", "histogram")
+	metricHeader(w, "lmstudio_prompt_tokens", "Distribution of prompt tokens per completed prediction.", "histogram")
+	metricHeader(w, "lmstudio_context_utilization_ratio", "Approximate KV-cache pressure: per prediction, (prompt + predicted tokens) / loaded context length. Not a measurement of KV-cache memory; concurrent requests sharing the window are not summed.", "histogram")
 }
 
 func metricHeader(w io.Writer, name, help, typ string) {
@@ -123,8 +121,11 @@ func metricHeader(w io.Writer, name, help, typ string) {
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, typ)
 }
 
+// writeHistogram writes a histogram even with no observations: an empty one
+// is how its series reach Prometheus at 0, so the first observation shows up
+// in rate() (see knownStopReasons).
 func writeHistogram(w io.Writer, name, baseLabels string, h HistogramSnapshot) {
-	if h.Count == 0 {
+	if len(h.Buckets) == 0 {
 		return
 	}
 	for i, upper := range h.Buckets {
@@ -162,15 +163,11 @@ func label(v string) string {
 	return "\"" + v + "\""
 }
 
-func sortedInferenceKeys(m map[string]InferenceSnapshot) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
+	sort.Strings(keys)
 	return keys
 }

@@ -62,15 +62,19 @@ curl -fsS http://127.0.0.1:9103/metrics \
 ```
 
 At minimum, after a completed inference and with a compatible LM Studio JSON
-schema, `lmstudio_requests_total{model="..."}` should increase.
+schema, `lmstudio_requests_total{model="...",stop_reason="..."}` should
+increase.
 
 ## 5. Check parser compatibility
 
-These should remain zero during normal operation:
+During normal operation poll success stays at 1 and every parse-error reason
+stays at 0:
 
 ```text
 lmstudio_exporter_poll_success 1
-lmstudio_exporter_log_parse_errors_total 0
+lmstudio_exporter_log_parse_errors_total{reason="malformed"} 0
+lmstudio_exporter_log_parse_errors_total{reason="missing_stats"} 0
+lmstudio_exporter_log_parse_errors_total{reason="too_long"} 0
 ```
 
 If `poll_success` is `0`, inspect the exporter log and the raw *schema* from

@@ -160,9 +160,10 @@ Inference series keep their values after a model unloads, so counters
 stay monotonic. They start from zero when the exporter restarts, which
 `rate()` and `increase()` handle as a counter reset.
 
-When `lms ps` first reports a local model of type `llm`, its inference
-counters and histograms appear at 0, with `lmstudio_requests_total` at 0
-for `eosFound`, `maxPredictedTokensReached`, `toolCalls` and
+With log-stream collection enabled, when `lms ps` first reports a local
+model of type `llm`, its inference counters and histograms appear at 0,
+with `lmstudio_requests_total` at 0 for `eosFound`,
+`maxPredictedTokensReached`, `toolCalls` and
 `userStopped`. This matters because Prometheus counts an increase only
 between two samples: a series first scraped at 1 would lose that request
 from `rate()` and `increase()`, which is a large error on a lightly used
@@ -205,7 +206,7 @@ running.
 | Metric | Absent when | Why |
 | --- | --- | --- |
 | `lmstudio_accepted_draft_tokens_total` | No draft model is loaded | LM Studio reports `acceptedDraftTokensCount` only during speculative decoding. A constant 0 would read as "drafts are all rejected". |
-| Inference histograms and counters for a model | The model is not a local `llm` in `lms ps` and has completed no request since the exporter started | Local LLMs get series at 0 on load (see above); other models' series are created by their first event. |
+| Inference histograms and counters for a model | Log-stream collection is disabled, or the model is not a local `llm` in `lms ps` and has completed no request since the exporter started | With collection enabled, local LLMs get series at 0 on load (see above); other models' series are created by their first event. |
 | `lmstudio_model_context_length_tokens`, `_parallelism`, `_size_bytes` | `lms ps` omits the field or reports 0 | |
 
 Not exported at all: reasoning-token counts and per-request model-load

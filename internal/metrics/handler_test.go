@@ -98,6 +98,7 @@ func TestDraftTokensAbsentUntilReported(t *testing.T) {
 // live, that hid 5 of 7 requests.
 func TestLoadedLLMExportsInferenceSeriesAtZero(t *testing.T) {
 	store := NewStore("", "", "")
+	store.SetLogStreamEnabled(true)
 	store.SetPoll(lms.DaemonStatus{Running: true}, []lms.Model{{Identifier: "qwen/test", Type: "llm", ContextLength: 40960}}, true)
 	out := render(store)
 	for _, reason := range knownStopReasons {
@@ -126,12 +127,46 @@ func TestLoadedLLMExportsInferenceSeriesAtZero(t *testing.T) {
 	)
 }
 
+func TestDisabledLogStreamOmitsInferenceSeries(t *testing.T) {
+	store := NewStore("", "", "")
+	store.SetLogStreamEnabled(false)
+	store.SetPoll(lms.DaemonStatus{Running: true}, []lms.Model{
+		{Identifier: "qwen/test", Type: "llm", Generating: true},
+	}, true)
+	out := render(store)
+	mustContain(t, out,
+		"lmstudio_exporter_log_stream_enabled 0",
+		"lmstudio_loaded_models 1",
+		`lmstudio_model_generating{model="qwen/test",type="llm",remote="false"} 1`,
+	)
+	mustNotContain(t, out,
+		"lmstudio_requests_total{",
+		"lmstudio_input_tokens_total{",
+		"lmstudio_output_tokens_total{",
+		"lmstudio_accepted_draft_tokens_total{",
+	)
+	for _, name := range []string{
+		"lmstudio_tokens_per_second",
+		"lmstudio_time_to_first_token_seconds",
+		"lmstudio_generation_seconds",
+		"lmstudio_prompt_tokens",
+		"lmstudio_context_utilization_ratio",
+	} {
+		mustNotContain(t, out, name+"_bucket{", name+"_sum{", name+"_count{")
+	}
+	if len(store.Snapshot().Inference) != 0 {
+		t.Fatal("disabled collection created inference state")
+	}
+	assertValidExposition(t, out)
+}
+
 // Only a local LLM gets inference series from lms ps. The log stream
 // reports this machine's predictions, so an embedding or LM Link model's
 // series would never move; a model lms ps gives no type, or a failed poll,
 // keeps the old behavior of series created by the first prediction.
 func TestOnlyLocalLLMsGetInferenceSeriesOnLoad(t *testing.T) {
 	store := NewStore("", "", "")
+	store.SetLogStreamEnabled(true)
 	status := lms.DaemonStatus{Running: true}
 	store.SetPoll(status, []lms.Model{{Identifier: "failed/poll", Type: "llm"}}, false)
 	store.SetPoll(status, []lms.Model{
@@ -148,6 +183,7 @@ func TestOnlyLocalLLMsGetInferenceSeriesOnLoad(t *testing.T) {
 // reads as a counter reset, and increase() would count the history again.
 func TestReloadKeepsInferenceCounters(t *testing.T) {
 	store := NewStore("", "", "")
+	store.SetLogStreamEnabled(true)
 	status := lms.DaemonStatus{Running: true}
 	llm := []lms.Model{{Identifier: "qwen/test", Type: "llm"}}
 	store.SetPoll(status, llm, true)

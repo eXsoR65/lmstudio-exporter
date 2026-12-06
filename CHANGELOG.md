@@ -35,6 +35,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Model polling no longer creates zero-valued inference series when
+  `--lms.disable-log-stream` is set; state metrics remain available.
 - `lms` stderr is no longer copied into error messages and logs.
 - Log-stream parse errors never quote the input line.
 - Log-stream lines are decoded against the observed LM Studio 0.4.x schema

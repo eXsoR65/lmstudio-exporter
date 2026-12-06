@@ -138,12 +138,12 @@ func (s *Store) SetPoll(status lms.DaemonStatus, models []lms.Model, success boo
 	}
 	newModels := make(map[ModelKey]ModelState, len(models))
 	for _, m := range models {
-		// Create the inference series at 0 as soon as a local LLM loads, so
-		// Prometheus scrapes them at 0 before its first prediction (see
-		// knownStopReasons). Only local LLMs: the log stream reports this
-		// machine's predictions, so an embedding or LM Link model would get
-		// series that never move.
-		if m.Type == "llm" && !m.Remote {
+		// When collection is enabled, create the inference series at 0 as
+		// soon as a local LLM loads, so Prometheus scrapes them at 0 before
+		// its first prediction (see knownStopReasons). Only local LLMs: the
+		// log stream reports this machine's predictions, so an embedding or
+		// LM Link model would get series that never move.
+		if s.LogStreamEnabled && m.Type == "llm" && !m.Remote {
 			s.inferenceFor(m.Identifier)
 		}
 		newModels[ModelKey{Identifier: m.Identifier, Remote: m.Remote}] = ModelState{
